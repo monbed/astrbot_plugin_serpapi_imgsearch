@@ -29,8 +29,7 @@
 | `region.hl` | 界面语言代码（Google `hl`），如 `en`、`zh-cn`、`ja`。 | zh-cn |
 | `network.proxy_url` | HTTP/HTTPS 代理，如 `http://127.0.0.1:7890`。留空不使用。 | 空 |
 | `network.allow_image_upload` | 以图搜图时允许把本地/临时图片上传到图床取公网 URL（关闭则仅支持公网直链图）。 | true |
-| `network.image_host` | 上传图床：`litterbox`(临时,推荐)、`uguu`(临时)、`catbox`(永久)。临时图床更适合以图搜图，且对代理/机房 IP 更友好。 | litterbox |
-| `network.litterbox_time` | 仅 `litterbox` 生效，文件保留时长：`1h`/`12h`/`24h`/`72h`。 | 1h |
+| `network.image_host` | 上传图床：`litterbox`(临时1h,推荐)、`uguu`(临时)、`catbox`(永久)。临时图床更适合以图搜图，且对代理/机房 IP 更友好。 | litterbox |
 | `max_results` | 以图搜图最大结果数。 | 5 |
 
 3. 文字搜图依赖**视觉/多模态模型**：请配置 `vlm_provider_id`，或确保当前会话的默认对话模型支持图片输入。

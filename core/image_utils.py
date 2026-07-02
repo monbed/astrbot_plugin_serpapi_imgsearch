@@ -25,11 +25,12 @@ DEFAULT_USER_AGENT = (
 # 图床上传端点（均为匿名上传，无需 API Key）
 CATBOX_UPLOAD_URL = "https://catbox.moe/user/api.php"  # 永久
 LITTERBOX_UPLOAD_URL = (
-    "https://litterbox.catbox.moe/resources/internals/api.php"  # 临时(1h~72h)
+    "https://litterbox.catbox.moe/resources/internals/api.php"  # 临时(固定 1h)
 )
 UGUU_UPLOAD_URL = "https://uguu.se/upload.php"  # 临时(约 3h)，响应为 JSON
 IMAGE_HOSTS = ("litterbox", "uguu", "catbox")
-LITTERBOX_TIMES = ("1h", "12h", "24h", "72h")
+# Litterbox 文件保留时长：以图搜图只需链接存活几分钟，固定 1h 足够
+LITTERBOX_TIME = "1h"
 # 各图床单文件大小上限（仅作安全钳制；以图搜图用的图通常只有几 MB）
 _HOST_MAX_BYTES = {
     "catbox": 200 * 1024 * 1024,
@@ -70,7 +71,6 @@ class HttpService:
         user_agent: str = "",
         allow_image_upload: bool = True,
         image_host: str = "litterbox",
-        litterbox_time: str = "1h",
     ) -> None:
         self.proxy_url: str | None = self._normalize_proxy(proxy_url)
         self._user_agent = (
@@ -78,9 +78,6 @@ class HttpService:
         )
         self.allow_image_upload = bool(allow_image_upload)
         self.image_host = image_host if image_host in IMAGE_HOSTS else "litterbox"
-        self.litterbox_time = (
-            litterbox_time if litterbox_time in LITTERBOX_TIMES else "1h"
-        )
         self._session: aiohttp.ClientSession | None = None
         self._session_lock = asyncio.Lock()
         if self.proxy_url:
@@ -183,7 +180,7 @@ class HttpService:
                 )
             return await self._upload_catbox_family(
                 LITTERBOX_UPLOAD_URL,
-                {"reqtype": "fileupload", "time": self.litterbox_time},
+                {"reqtype": "fileupload", "time": LITTERBOX_TIME},
                 image_bytes,
                 "Litterbox",
             )

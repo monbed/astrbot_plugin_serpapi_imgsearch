@@ -40,7 +40,6 @@ class SerpApiImageSearchPlugin(Star):
             user_agent=network.get("user_agent", ""),
             allow_image_upload=network.get("allow_image_upload", True),
             image_host=network.get("image_host", "litterbox"),
-            litterbox_time=network.get("litterbox_time", "1h"),
         )
 
         # 共享 SerpApi 客户端（搜图与以图搜图共用）
