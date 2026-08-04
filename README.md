@@ -3,16 +3,16 @@
 通过 [SerpApi](https://serpapi.com/) 为 AstrBot 的大语言模型注册**函数工具（Function Tool / Tool Use）**，让 LLM 在对话中自动完成两件事：
 
 - **文字搜图并发图** (`pic_search`)：根据关键词用 Google 图片（`google_images`）抓取大量候选图，再用**视觉语言模型（VLM）多轮淘汰赛**挑出最符合描述的一张，直接发送给用户。
-- **以图搜图** (`reverse_image_search`)：对用户发送/引用的图片用 Google Lens（`google_lens`）反向检索，返回网页来源供 LLM 交叉印证出处、作者、作品。
+- **以图搜图** (`reverse_image_search`)：对用户发送/引用的图片做反向检索，返回来源供 LLM 交叉印证出处、作者、作品。默认使用 **Google Lens**（SerpApi `google_lens`，通用网页出处）；可选启用 **[SauceNAO](https://saucenao.com/)** 附加引擎（二次元/插画溯源，可精确到 pixiv、danbooru、番剧出处），启用后两引擎并发检索、结果合并。
 
-> 仅通过 **LLM 函数工具** 触发，不注册任何聊天指令。文字搜图与以图搜图**共用同一组 SerpApi Key**。
+> 仅通过 **LLM 函数工具** 触发，不注册任何聊天指令。文字搜图与 Google Lens 以图搜图**共用同一组 SerpApi Key**；SauceNAO 附加引擎走独立的 SauceNAO 额度。
 
 ## 工作原理
 
 | 能力 | 函数工具 | 说明 |
 | --- | --- | --- |
 | 文字搜图 | `pic_search(query)` | `google_images` 抓候选图 → 下载拼网格图 → VLM 多轮筛选 → 下载冠军图并直接发送。需要一个支持图片输入的模型。 |
-| 以图搜图 | `reverse_image_search(image_url?)` | 取当前消息/被引用消息中的图片 → 必要时上传图床转公网 URL → `google_lens` 反向检索 → 返回结果（标题/来源/链接）交由 LLM 呈现。 |
+| 以图搜图 | `reverse_image_search(image_url?)` | 取当前消息/被引用消息中的图片 → 必要时上传图床转公网 URL → Google Lens（+可选 SauceNAO 并发）反向检索 → 结果合并交由 LLM 呈现。 |
 
 ## 安装与配置
 
@@ -21,7 +21,11 @@
 
 | 配置项 | 说明 | 默认值 |
 | --- | --- | --- |
-| `api_keys.serpapi_keys` | **必填**。SerpApi Key 列表，搜图与以图搜图共用，支持多个 Key 负载均衡。[获取](https://serpapi.com/manage-api-key) | `[]` |
+| `api_keys.serpapi_keys` | SerpApi Key 列表，文字搜图与 Google Lens 以图搜图共用，支持多个 Key 负载均衡。[获取](https://serpapi.com/manage-api-key) | `[]` |
+| `api_keys.saucenao_api_key` | SauceNAO API Key（启用附加引擎时用）。[获取](https://saucenao.com/user.php?page=search-api)；留空以游客额度调用（限制更严）。 | 空 |
+| `saucenao.enabled` | 启用 SauceNAO 附加引擎：以图搜图同时用 Google Lens 与 SauceNAO 并发检索、结果合并。 | false |
+| `saucenao.hide` | SauceNAO 成人内容过滤：0=全部显示、1=隐藏确认 R18、2=再隐藏疑似 R18、3=只显示确认安全。 | 0 |
+| `saucenao.dbs` | SauceNAO 限定检索的[索引编号](https://saucenao.com/status.html)列表（如 `5`=pixiv、`9`=danbooru）。留空检索全部索引。 | `[]` |
 | `vlm_provider_id` | 文字搜图用于视觉筛选的 Provider ID。留空则用当前会话默认模型（需支持图片输入）。 | 空 |
 | `batch_size` | 每轮淘汰赛单批处理的图片数量。 | 16 |
 | `default_scrape_count` | 文字搜图默认抓取的候选图数量（建议 16 的倍数）。 | 16 |
@@ -36,7 +40,7 @@
 
 ### 关于以图搜图的“图片转公网链接”
 
-SerpApi 服务器需要能从公网访问到待检索的图片：
+SerpApi / SauceNAO 服务器需要能从公网访问到待检索的图片：
 
 - 若图片本身已是公网 http(s) URL（多数平台的图片消息）→ 直接使用。
 - 否则在 `allow_image_upload=true` 时，把图片上传到所选图床（`image_host`：[Litterbox](https://litterbox.catbox.moe)/[uguu](https://uguu.se)/[Catbox](https://catbox.moe)）换取公网 URL。
@@ -45,7 +49,7 @@ SerpApi 服务器需要能从公网访问到待检索的图片：
 ## 使用示例
 
 - 「帮我找一张赛博朋克霓虹城市夜景的图」→ LLM 调 `pic_search(query="赛博朋克 霓虹城市夜景")` → 抓图/拼图/VLM 选择 → 直接发图。
-- （发送或引用一张图片）「以图搜图」→ LLM 调 `reverse_image_search()` → `google_lens` 检索 → 结合视觉与检索结果给出作者 / 作品 / 链接。
+- （发送或引用一张图片）「以图搜图」→ LLM 调 `reverse_image_search()` → Google Lens（+可选 SauceNAO）检索 → 结合视觉与检索结果给出作者 / 作品 / 链接。
 
 ## 依赖
 
@@ -61,4 +65,4 @@ SerpApi 服务器需要能从公网访问到待检索的图片：
 同时感谢：
 
 - [AstrBot](https://github.com/AstrBotDevs/AstrBot) 提供的插件框架。
-- [SerpApi](https://serpapi.com/) 提供的检索能力。
+- [SerpApi](https://serpapi.com/) 与 [SauceNAO](https://saucenao.com/) 提供的检索能力。

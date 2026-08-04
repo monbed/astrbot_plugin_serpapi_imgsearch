@@ -2,6 +2,20 @@
 
 本文件记录本插件的重要变更，版本号遵循语义化版本。
 
+## [1.2.0] - 2026-08-04
+
+### 新增
+- 以图搜图新增 **SauceNAO 附加引擎**（官方 JSON API，`output_type=2`）：Google Lens 始终为默认引擎；开启 `saucenao.enabled` 后两引擎**并发**检索，两组结果合并交给 LLM 交叉印证。SauceNAO 擅长二次元/插画溯源，可精确到 pixiv 作品、danbooru 条目、番剧出处（含集数/时间点索引）等；结果按相似度降序，自动丢弃低于服务端 `minimum_similarity` 阈值的不可信条目。配套配置：
+  - `saucenao.enabled`：是否启用附加引擎，默认关闭（行为与旧版完全一致）；
+  - `api_keys.saucenao_api_key`：SauceNAO API Key，留空则以游客额度调用（限制更严）；
+  - `saucenao.hide`（0-3）：成人内容过滤等级，按 API 返回的 `hidden` 标记剔除整条结果；
+  - `saucenao.dbs`：限定检索的索引编号列表（如 `5`=pixiv、`9`=danbooru），留空检索全部索引（`db=999`）。
+- 双引擎互不拖累：单引擎失败时仍返回另一引擎的结果，失败原因随 payload 的 `engine_errors` 字段一并交给 LLM。
+- SauceNAO 走独立额度、不消耗 SerpApi；未配置 SerpApi Key 但启用了 SauceNAO 时，以图搜图退化为仅用 SauceNAO（文字搜图仍需 SerpApi Key）。
+
+### 变更
+- 未配置 SerpApi Key 时的启动警告文案更新，明确其影响范围为文字搜图与 Google Lens 以图搜图。
+
 ## [1.1.1] - 2026-07-02
 
 ### 移除

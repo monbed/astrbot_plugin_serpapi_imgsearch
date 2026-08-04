@@ -53,9 +53,9 @@ async def google_lens_search(
     return results
 
 
-def build_llm_payload(items: list[SearchResultItem]) -> dict:
-    """构建返回给 LLM 的结构化结果（不主动发送，交由 LLM 展示）。"""
-    items_data = [
+def items_to_dicts(items: list[SearchResultItem]) -> list[dict]:
+    """把结果列表序列化为交给 LLM 的字典列表（payload 组装在 main 中统一完成）。"""
+    return [
         {
             "index": idx,
             "title": item.title,
@@ -64,13 +64,3 @@ def build_llm_payload(items: list[SearchResultItem]) -> dict:
         }
         for idx, item in enumerate(items, start=1)
     ]
-    instruction = (
-        "请用纯文本向用户展示以下结果（标题 + 来源 + 完整链接），并结合你对图片本身的视觉辨识"
-        "交叉印证，给出最终可能的作者 / 作品名 / 出处。请勿使用 Markdown 链接语法，直接输出完整 URL。"
-    )
-    return {
-        "success": True,
-        "count": len(items),
-        "items": items_data,
-        "instruction": instruction,
-    }

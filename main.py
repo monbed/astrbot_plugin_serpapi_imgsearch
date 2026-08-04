@@ -1,13 +1,15 @@
 """AstrBot SerpApi 搜图插件：仅注册两个 LLM 函数工具。
 
 - ``pic_search``：文字搜图，SerpApi(google_images) 抓候选图 → VLM 淘汰赛选优 → 直接发图。
-- ``reverse_image_search``：以图搜图，取消息中的图 → 转公网 URL → google_lens 反向检索。
+- ``reverse_image_search``：以图搜图，取消息中的图 → 转公网 URL → Google Lens 反向检索；
+  启用 SauceNAO 附加引擎后两引擎并发检索，结果合并交 LLM 交叉印证。
 
 不注册指令、不做被动监听；错误统一以 ``error: ...`` 字符串返回给 LLM，不抛出。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -19,10 +21,10 @@ from astrbot.api.star import Context, Star
 from .core.composer import download_image
 from .core.forward_search import fetch_image_urls, run_tournament
 from .core.image_utils import HttpService, extract_image_from_event
-from .core.reverse_search import (
-    build_llm_payload,
-    google_lens_search,
-)
+from .core.reverse_search import google_lens_search
+from .core.reverse_search import items_to_dicts as lens_items_to_dicts
+from .core.saucenao import items_to_dicts as saucenao_items_to_dicts
+from .core.saucenao import saucenao_search
 from .core.serpapi_client import SerpApiClient, SerpApiError
 
 
@@ -60,6 +62,24 @@ class SerpApiImageSearchPlugin(Star):
 
         # 以图搜图配置
         self.max_results = self._safe_int(self.config.get("max_results"), 5)
+        saucenao_cfg = self._get_nested("saucenao", default={}) or {}
+        self.saucenao_enabled = bool(saucenao_cfg.get("enabled", False))
+        self.saucenao_api_key = str(
+            self._get_nested("api_keys", "saucenao_api_key", default="") or ""
+        ).strip()
+        try:
+            hide = int(saucenao_cfg.get("hide", 0))
+        except (TypeError, ValueError):
+            hide = 0
+        self.saucenao_hide = min(max(hide, 0), 3)
+        self.saucenao_dbs: list[int] = []
+        for value in saucenao_cfg.get("dbs") or []:
+            try:
+                self.saucenao_dbs.append(int(value))
+            except (TypeError, ValueError):
+                logger.warning(
+                    f"[serpapi_imgsearch] saucenao.dbs 中的无效索引编号已忽略: {value!r}"
+                )
 
         # 搜索地区/语言（地区默认美国，界面语言默认 zh-cn）
         self.gl = str(self._get_nested("region", "gl", default="us") or "us").strip()
@@ -67,7 +87,13 @@ class SerpApiImageSearchPlugin(Star):
 
         if not self.client.has_keys():
             logger.warning(
-                "[serpapi_imgsearch] 未配置 SerpApi Key（api_keys.serpapi_keys），搜图功能不可用。"
+                "[serpapi_imgsearch] 未配置 SerpApi Key（api_keys.serpapi_keys），"
+                "文字搜图与 Google Lens 以图搜图不可用。"
+            )
+        if self.saucenao_enabled and not self.saucenao_api_key:
+            logger.info(
+                "[serpapi_imgsearch] 已启用 SauceNAO 附加引擎但未配置 API Key"
+                "（api_keys.saucenao_api_key），将以游客额度调用（限制更严）。"
             )
 
     # ------------------------------------------------------------------ #
@@ -195,10 +221,14 @@ class SerpApiImageSearchPlugin(Star):
         Args:
             image_url(string): 可选。待检索图片的公网 http/https 直链；留空则自动取当前或被引用消息中的图片。
         """
-        if not self.client.has_keys():
+        # Google Lens 始终是默认引擎；启用 SauceNAO 后两引擎并发检索。
+        # 未配置 SerpApi Key 但启用了 SauceNAO 时，退化为仅用 SauceNAO。
+        use_lens = self.client.has_keys()
+        use_saucenao = self.saucenao_enabled
+        if not use_lens and not use_saucenao:
             return (
                 "error: 未配置 SerpApi API Key。请在 AstrBot 管理面板的本插件配置 "
-                "api_keys.serpapi_keys 中填写后重试。"
+                "api_keys.serpapi_keys 中填写（或启用 SauceNAO 附加引擎）后重试。"
             )
 
         image_url = (image_url or "").strip()
@@ -218,23 +248,83 @@ class SerpApiImageSearchPlugin(Star):
                     "请改用你自身的多模态视觉能力直接分析该图片，并坦诚告知用户未能完成反向检索。"
                 )
 
-        try:
-            items = await google_lens_search(
+        tasks: dict[str, Any] = {}
+        if use_lens:
+            tasks["google_lens"] = google_lens_search(
                 self.client, http_url, self.max_results, self.hl
             )
-        except SerpApiError as e:
-            return f"error: 以图搜图失败：{e}。你可以改用自身视觉能力直接分析图片。"
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"[serpapi_imgsearch] google_lens 异常: {e}", exc_info=True)
-            return f"error: 以图搜图失败：{e}"
+        if use_saucenao:
+            tasks["saucenao"] = saucenao_search(
+                self.http,
+                self.saucenao_api_key,
+                http_url,
+                self.max_results,
+                self.saucenao_hide,
+                self.saucenao_dbs,
+            )
 
-        if not items:
+        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+        lens_items: list = []
+        sauce_items: list = []
+        errors: dict[str, str] = {}
+        for engine, result in zip(tasks.keys(), results):
+            if isinstance(result, BaseException):
+                logger.error(f"[serpapi_imgsearch] {engine} 检索失败: {result}")
+                errors[engine] = str(result)
+            elif engine == "google_lens":
+                lens_items = result
+            else:
+                sauce_items = result
+
+        if not lens_items and not sauce_items:
+            if errors:
+                joined = "；".join(f"{k}: {v}" for k, v in errors.items())
+                return (
+                    f"error: 以图搜图未获得结果（{joined}）。"
+                    "你可以改用自身视觉能力直接分析图片。"
+                )
             return (
                 "以图搜图未找到匹配结果。请改用你自身的多模态视觉能力，分析该图片的风格、元素、"
                 "可能的作者或出处，并坦诚告知用户未检索到确切来源。"
             )
 
-        return json.dumps(build_llm_payload(items), ensure_ascii=False)
+        return json.dumps(
+            self._build_reverse_payload(lens_items, sauce_items, errors),
+            ensure_ascii=False,
+        )
+
+    @staticmethod
+    def _build_reverse_payload(
+        lens_items: list, sauce_items: list, errors: dict[str, str]
+    ) -> dict:
+        """合并各引擎结果为交给 LLM 的结构化 payload（不主动发送，交由 LLM 展示）。"""
+        payload: dict = {"success": True}
+        engine_notes: list[str] = []
+        if lens_items:
+            payload["google_lens"] = {
+                "count": len(lens_items),
+                "items": lens_items_to_dicts(lens_items),
+            }
+            engine_notes.append("google_lens 为 Google Lens 网页匹配（标题+来源+链接）")
+        if sauce_items:
+            payload["saucenao"] = {
+                "count": len(sauce_items),
+                "items": saucenao_items_to_dicts(sauce_items),
+            }
+            engine_notes.append(
+                "saucenao 为 SauceNAO 相似度检索"
+                "（similarity 越高越可信，明显低于榜首的条目仅供参考）"
+            )
+        if errors:
+            payload["engine_errors"] = errors
+        payload["instruction"] = (
+            f"以下是以图搜图结果：{'；'.join(engine_notes)}。"
+            "请用纯文本向用户展示各组结果的要点（标题 / 作者 / 来源 / 完整链接），"
+            "并结合你对图片本身的视觉辨识交叉印证，给出最终可能的作者 / 作品名 / 出处。"
+            "请勿使用 Markdown 链接语法，直接输出完整 URL。"
+        )
+        return payload
 
     async def terminate(self) -> None:
         """插件卸载 / 停用时关闭共享的 aiohttp 会话。"""
