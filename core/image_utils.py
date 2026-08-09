@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import json
 import os
 import re
@@ -291,6 +292,66 @@ class HttpService:
             "[serpapi_imgsearch] 图片为本地/内联来源，准备上传到图床以获取公网 URL..."
         )
         return await self.upload_image(image_bytes)
+
+
+# CQ 码字符串上报格式中的图片/商城表情 url 参数（值经过 CQ 转义，需 HTML 反转义）
+_CQ_IMAGE_URL_RE = re.compile(r"\[CQ:(?:image|mface)[^\]]*?,url=([^,\]]+)")
+
+
+def _urls_from_onebot_segments(message: Any) -> list[str]:
+    """从 OneBot v11 消息段（dict 数组或 CQ 码字符串）中提取 image/mface 段的直链。"""
+    urls: list[str] = []
+    if isinstance(message, str):
+        for match in _CQ_IMAGE_URL_RE.finditer(message):
+            url = html.unescape(match.group(1)).strip()
+            if url.startswith(("http://", "https://")):
+                urls.append(url)
+        return urls
+    if isinstance(message, list):
+        for seg in message:
+            if not isinstance(seg, dict) or seg.get("type") not in ("image", "mface"):
+                continue
+            url = str((seg.get("data") or {}).get("url") or "").strip()
+            if url.startswith(("http://", "https://")):
+                urls.append(url)
+    return urls
+
+
+async def extract_onebot_image_url(event: Any) -> str | None:
+    """aiocqhttp(OneBot v11) 专用：从原始上报中提取图片/商城表情的平台直链。
+
+    框架 v4.26.0 起入站 Image 组件的 url 被预处理改写为本地路径，但 OneBot 原始
+    上报（当前消息的 raw_message、被引用消息的 get_msg 返回）里仍保留 QQ 直链，
+    优先复用可免去图床上传。提取失败返回 None，由调用方走图床兜底路径。
+    """
+    try:
+        if event.get_platform_name() != "aiocqhttp":
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    # 当前消息：raw_message 为 OneBot 原始事件（dict 子类）
+    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+    message = (
+        raw.get("message") if isinstance(raw, dict) else getattr(raw, "message", None)
+    )
+    urls = _urls_from_onebot_segments(message)
+    if urls:
+        return urls[0]
+
+    # 被引用消息：经 get_msg 拿原始段数组（消息链里 Reply.chain 的图已被本地化）
+    reply = next(
+        (c for c in (event.get_messages() or []) if isinstance(c, Reply)), None
+    )
+    if reply is None or reply.id is None:
+        return None
+    try:
+        msg = await event.bot.get_msg(message_id=int(reply.id))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[serpapi_imgsearch] get_msg 获取被引用消息失败: {e}")
+        return None
+    urls = _urls_from_onebot_segments((msg or {}).get("message"))
+    return urls[0] if urls else None
 
 
 def extract_image_from_event(event: Any) -> Image | None:

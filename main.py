@@ -20,7 +20,11 @@ from astrbot.api.star import Context, Star
 
 from .core.composer import download_image
 from .core.forward_search import fetch_image_urls, run_tournament
-from .core.image_utils import HttpService, extract_image_from_event
+from .core.image_utils import (
+    HttpService,
+    extract_image_from_event,
+    extract_onebot_image_url,
+)
 from .core.reverse_search import google_lens_search
 from .core.reverse_search import items_to_dicts as lens_items_to_dicts
 from .core.saucenao import items_to_dicts as saucenao_items_to_dicts
@@ -235,6 +239,13 @@ class SerpApiImageSearchPlugin(Star):
         if image_url.startswith(("http://", "https://")):
             http_url = image_url
         else:
+            # aiocqhttp 上优先复用 OneBot 原始上报里的 QQ 图片直链（含商城表情），免图床上传
+            http_url = await extract_onebot_image_url(event)
+            if http_url:
+                logger.info(
+                    f"[serpapi_imgsearch] 使用 OneBot 原始上报中的图片直链: {http_url}"
+                )
+        if not http_url:
             image_comp = extract_image_from_event(event)
             if image_comp is None:
                 return (
