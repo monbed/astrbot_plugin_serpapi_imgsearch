@@ -1,4 +1,5 @@
-"""VLM 视觉判定：文字搜图时从网格拼图中选优；以图搜图时对比原图与候选缩略图判定匹配等级。"""
+"""VLM 视觉判定：文字搜图时从网格拼图中选优；以图搜图时对比原图与候选缩略图判定匹配等级，
+检索无果时对原图做一次独立的视觉辨识作为降级结论。"""
 
 from __future__ import annotations
 
@@ -186,3 +187,40 @@ async def verify_matches(
 
     logger.error("[serpapi_imgsearch] VLM 比对全部失败")
     return {}
+
+
+# ---------------------------------------------------------------------------
+# 以图搜图：检索无果时的独立视觉辨识
+# ---------------------------------------------------------------------------
+async def describe_image(image_bytes: bytes, vlm_provider: Provider) -> str:
+    """让 VLM 对原图做一次溯源导向的视觉辨识，返回中文纯文本；失败返回空串。
+
+    用于反向检索无果时的降级：由插件先把辨识做掉，交给对话 LLM 的就只剩转述，
+    避免其再去调用网页搜索等工具"补查"。
+    """
+    image_url = f"base64://{base64.b64encode(image_bytes).decode('utf-8')}"
+    prompt = (
+        "你是图片溯源助手。反向图片检索没有找到这张图的来源，请仅凭画面内容做视觉辨识，"
+        "用简体中文、纯文本、分条输出，总长不超过 300 字：\n"
+        "1. 画面内容：主体、场景、动作、显著元素；\n"
+        "2. 风格与媒介：如二次元插画/照片/3D/像素画等，画风特征（线条、上色、构图）；\n"
+        "3. 画面内文字：签名、水印、台词、Logo 等，逐字抄录，没有则写「无」；\n"
+        "4. 可能的角色/作品/作者：只在有明确视觉依据（标志性服装、发型、道具、签名）时给出，"
+        "并标注把握程度（高/中/低）；没有依据就写「无法判断」，不要硬猜。\n"
+        "不要使用 Markdown，不要输出与辨识无关的话。"
+    )
+    retries = 2
+    for attempt in range(retries):
+        try:
+            response = await vlm_provider.text_chat(prompt=prompt, image_urls=[image_url])
+            text = (response.completion_text or "").strip()
+            if text:
+                return text
+            logger.warning("[serpapi_imgsearch] VLM 视觉辨识返回空文本")
+        except Exception as e:  # noqa: BLE001 - 重试
+            logger.warning(
+                f"[serpapi_imgsearch] VLM 视觉辨识第 {attempt + 1}/{retries} 次失败: {e}"
+            )
+        if attempt < retries - 1:
+            await asyncio.sleep(2)
+    return ""

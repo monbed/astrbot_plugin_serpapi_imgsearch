@@ -52,7 +52,7 @@
 | --- | --- | --- |
 | `confirmed` | 至少一条候选被判定为同一张图（`match=exact`） | 直接确认来源（作品 / 作者 / 链接），不再视觉猜测 |
 | `suspected` | 无同图，但有同角色 / 同人物 / 同作品 / 同画师的相近图（`match=similar`） | 输出「疑似」名称 / 来源，并说明是相似匹配 |
-| `no_match` | 候选全部无关或无法核验 | 降级为自身视觉辨识，坦诚告知反查未命中 |
+| `no_match` | 候选全部无关或无法核验，或各引擎均无结果 / 失败 | 转述插件附带的 `visual_analysis`（VLM 对原图的辨识），坦诚告知反查未命中，不再调用任何工具 |
 
 ### 关于以图搜图的“图片转公网链接”
 
@@ -60,7 +60,7 @@ SerpApi / SauceNAO 服务器需要能从公网访问到待检索的图片：
 
 - 若图片本身已是公网 http(s) URL（多数平台的图片消息）→ 直接使用。
 - 否则在 `allow_image_upload=true` 时，把图片上传到所选图床（`image_host`：[Litterbox](https://litterbox.catbox.moe)/[uguu](https://uguu.se)/[Catbox](https://catbox.moe)）换取公网 URL。
-- 若转链失败，工具会返回提示，模型应**降级为纯视觉辨识**继续回答，不会中断对话。
+- 若转链失败，工具同样返回 `verdict: no_match` 并附带插件自行完成的视觉辨识，模型据此作答，不会中断对话。
 
 ## 使用示例
 

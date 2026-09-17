@@ -40,12 +40,14 @@ from .core.verify import (
     METHOD_ENGINE,
     METHOD_ENGINE_VLM,
     VERDICT_CONFIRMED,
+    VERDICT_NO_MATCH,
     VERDICT_SUSPECTED,
     VerifyOutcome,
     engine_matches,
     summarize,
     verify_results,
 )
+from .core.vlm import describe_image
 
 
 class SerpApiImageSearchPlugin(Star):
@@ -301,10 +303,15 @@ class SerpApiImageSearchPlugin(Star):
                 )
             http_url = await self.http.get_public_url_for_image(image_comp)
             if not http_url:
-                return (
-                    "error: 无法获取图片的公网链接（图床上传被禁用或失败）。"
-                    "请改用你自身的多模态视觉能力直接分析该图片，并坦诚告知用户未能完成反向检索。"
+                # 拿不到公网链接就无法检索，但原图字节仍在，直接走无结果降级（插件自行视觉辨识）
+                payload = await self._build_no_match_payload(
+                    event,
+                    image_comp,
+                    "",
+                    "无法获取图片的公网链接（图床上传被禁用或失败），未能发起反向检索",
+                    {},
                 )
+                return json.dumps(payload, ensure_ascii=False)
 
         tasks: dict[str, Any] = {}
         if use_lens:
@@ -341,16 +348,15 @@ class SerpApiImageSearchPlugin(Star):
                 sauce_items = result
 
         if not lens_items and not sauce_items:
-            if errors:
-                joined = "；".join(f"{k}: {v}" for k, v in errors.items())
-                return (
-                    f"error: 以图搜图未获得结果（{joined}）。"
-                    "你可以改用自身视觉能力直接分析图片。"
-                )
-            return (
-                "以图搜图未找到匹配结果。请改用你自身的多模态视觉能力，分析该图片的风格、元素、"
-                "可能的作者或出处，并坦诚告知用户未检索到确切来源。"
+            reason = (
+                "各引擎均未返回结果"
+                if not errors
+                else "引擎调用失败：" + "；".join(f"{k}: {v}" for k, v in errors.items())
             )
+            payload = await self._build_no_match_payload(
+                event, image_comp, http_url, reason, errors
+            )
+            return json.dumps(payload, ensure_ascii=False)
 
         # 核验：引擎可信度（SauceNAO 相似度阈值 / Lens exact_matches）打底，
         # 灰色地带条目再拼「原图 | 候选缩略图」对比图交 VLM 补充判定
@@ -388,10 +394,14 @@ class SerpApiImageSearchPlugin(Star):
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[serpapi_imgsearch] 发送对比图失败: {e}")
 
-        return json.dumps(
-            self._build_reverse_payload(lens_items, sauce_items, errors, outcome),
-            ensure_ascii=False,
-        )
+        payload = self._build_reverse_payload(lens_items, sauce_items, errors, outcome)
+        if payload["verdict"] == VERDICT_NO_MATCH:
+            # 有结果但全部无关/无法核验：与无结果路径一样，由插件先做视觉辨识再交 LLM 转述
+            payload["visual_analysis"] = await self._fallback_visual_analysis(
+                event, image_comp, http_url
+            )
+            payload["instruction"] += self._no_tools_instruction(payload["visual_analysis"])
+        return json.dumps(payload, ensure_ascii=False)
 
     async def _get_original_bytes(
         self, image_comp: Image | None, http_url: str
@@ -400,7 +410,67 @@ class SerpApiImageSearchPlugin(Star):
         data = await self.http.get_image_bytes(image_comp)
         if data:
             return data
+        if not http_url:
+            return None
         return await download_image(http_url, self.http)
+
+    async def _fallback_visual_analysis(
+        self, event: AstrMessageEvent, image_comp: Image | None, http_url: str
+    ) -> str:
+        """检索无果时的降级：插件自行调用 VLM 对原图做视觉辨识；不可用返回空串。"""
+        provider = self._get_vlm_provider(event)
+        if provider is None:
+            logger.info("[serpapi_imgsearch] 无可用视觉模型，降级辨识交由对话模型自行完成")
+            return ""
+        original_bytes = await self._get_original_bytes(image_comp, http_url)
+        if not original_bytes:
+            logger.warning("[serpapi_imgsearch] 无法读取原图字节，跳过降级视觉辨识")
+            return ""
+        return await describe_image(original_bytes, provider)
+
+    @staticmethod
+    def _no_tools_instruction(visual_analysis: str) -> str:
+        """no_match 结论下追加给 LLM 的硬性收尾指令：禁止再调用任何工具，直接作答。"""
+        source = (
+            "visual_analysis 字段是视觉模型对原图的辨识结果，请以它为依据组织回复"
+            "（可精简措辞，不要添加其中没有的角色名/作品名/作者名）"
+            if visual_analysis
+            else "请用你自身的多模态视觉能力分析原图的画面内容、风格、画面内文字，"
+            "只在有明确视觉依据时给出可能的角色/作品/作者并标注把握程度"
+        )
+        return (
+            "【必须遵守】反向图片检索流程已全部结束，结论是未找到来源。"
+            "现在立即向用户给出最终答复，不要再调用任何工具——包括但不限于网页搜索、网页提取、"
+            "再次调用 reverse_image_search 或其他搜图/识图工具——这些操作对本任务没有帮助，"
+            "也不会得到更多信息。"
+            f"{source}。回复格式：先一句话坦诚说明反向检索未命中，再用纯文本分条给出视觉辨识，"
+            "最后如有推测须注明是推测。"
+        )
+
+    async def _build_no_match_payload(
+        self,
+        event: AstrMessageEvent,
+        image_comp: Image | None,
+        http_url: str,
+        reason: str,
+        errors: dict[str, str],
+    ) -> dict:
+        """各引擎均无结果（或全部失败）时的 payload：与正常路径同构，verdict 固定 no_match。"""
+        visual_analysis = await self._fallback_visual_analysis(event, image_comp, http_url)
+        payload: dict = {
+            "success": not errors,
+            "verdict": VERDICT_NO_MATCH,
+            "verify_method": "none",
+            "reason": reason,
+            "visual_analysis": visual_analysis,
+        }
+        if errors:
+            payload["engine_errors"] = errors
+        payload["instruction"] = (
+            f"以图搜图未找到匹配结果（{reason}）。"
+            + self._no_tools_instruction(visual_analysis)
+        )
+        return payload
 
     @staticmethod
     def _build_reverse_payload(
@@ -464,9 +534,7 @@ class SerpApiImageSearchPlugin(Star):
             )
         else:
             guidance = (
-                "结论等级 no_match：候选条目均与原图无关或无法核验。"
-                "请降级为你自身的视觉辨识：分析画风、角色、场景、文字等特征给出推测，"
-                "并坦诚告知用户反向检索未命中；unverified 条目可作参考但不要当作结论。"
+                "结论等级 no_match：候选条目均与原图无关或无法核验，unverified 条目不要当作结论。"
             )
         payload["instruction"] = f"{common}{guidance}"
         return payload
