@@ -1,4 +1,4 @@
-"""VLM 选图：把网格拼接图交给视觉模型，返回选中的编号。"""
+"""VLM 视觉判定：文字搜图时从网格拼图中选优；以图搜图时对比原图与候选缩略图判定匹配等级。"""
 
 from __future__ import annotations
 
@@ -102,3 +102,87 @@ async def select_from_collage(
 
     logger.error("[serpapi_imgsearch] VLM 调用全部失败")
     return []
+
+
+# ---------------------------------------------------------------------------
+# 以图搜图：对比图判定
+# ---------------------------------------------------------------------------
+MATCH_EXACT = "exact"
+MATCH_SIMILAR = "similar"
+MATCH_UNRELATED = "unrelated"
+_MATCH_LEVELS = (MATCH_EXACT, MATCH_SIMILAR, MATCH_UNRELATED)
+
+
+def _parse_verdicts(raw: str, total: int) -> dict[int, str] | None:
+    """从 VLM 响应中解析 {编号: 判定} 映射；解析失败返回 None。"""
+    json_match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not json_match:
+        return None
+    try:
+        data = json.loads(json_match.group(0))
+    except json.JSONDecodeError:
+        return None
+    verdicts = data.get("verdicts") if isinstance(data, dict) else None
+    if not isinstance(verdicts, dict):
+        return None
+    parsed: dict[int, str] = {}
+    for key, value in verdicts.items():
+        try:
+            idx = int(key)
+        except (TypeError, ValueError):
+            continue
+        level = str(value).strip().lower()
+        if 1 <= idx <= total and level in _MATCH_LEVELS:
+            parsed[idx] = level
+    return parsed
+
+
+async def verify_matches(
+    comparison_bytes: bytes,
+    total: int,
+    vlm_provider: Provider,
+) -> dict[int, str]:
+    """让 VLM 对比「原图 | 编号候选图」，返回 {编号: exact/similar/unrelated}。
+
+    编号缺失表示 VLM 未给出判定（调用方按 unverified 处理）；调用全部失败返回空 dict。
+    """
+    if total <= 0:
+        return {}
+    image_url = f"base64://{base64.b64encode(comparison_bytes).decode('utf-8')}"
+    prompt = (
+        "The left part of this picture (labeled ORIGINAL) is the query image. "
+        f"On the right is a grid of {total} candidate images, each with a numeric label "
+        f"from 1 to {total}. Compare the ORIGINAL against EVERY candidate one by one and "
+        "classify each candidate into exactly one category:\n"
+        f'- "{MATCH_EXACT}": the same picture (allowing for cropping, resizing, '
+        "compression, watermarks, color shifts or small edits);\n"
+        f'- "{MATCH_SIMILAR}": a different picture that clearly shows the same character, '
+        "person, product, artwork series, or the same artist's distinctive style;\n"
+        f'- "{MATCH_UNRELATED}": anything else.\n\n'
+        "Be strict: only use exact when the composition is essentially identical.\n"
+        'Your response MUST be a JSON object with a single key "verdicts" mapping every '
+        "candidate label (as a string) to its category. Do not include any other text.\n"
+        'Example: {"verdicts": {"1": "exact", "2": "unrelated", "3": "similar"}}'
+    )
+
+    retries = 3
+    for attempt in range(retries):
+        try:
+            response = await vlm_provider.text_chat(prompt=prompt, image_urls=[image_url])
+            result = response.completion_text or ""
+            logger.debug(f"[serpapi_imgsearch] VLM 比对原始响应: '{result}'")
+            parsed = _parse_verdicts(result, total)
+            if parsed is not None:
+                return parsed
+            logger.warning(
+                f"[serpapi_imgsearch] VLM 比对响应无法解析（第 {attempt + 1}/{retries} 次）"
+            )
+        except Exception as e:  # noqa: BLE001 - 重试
+            logger.warning(
+                f"[serpapi_imgsearch] VLM 比对第 {attempt + 1}/{retries} 次失败: {e}"
+            )
+        if attempt < retries - 1:
+            await asyncio.sleep(2)
+
+    logger.error("[serpapi_imgsearch] VLM 比对全部失败")
+    return {}

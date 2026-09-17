@@ -1,4 +1,5 @@
-"""图片下载与网格图拼接：异步下载候选图，Pillow 拼成带编号网格图供 VLM 比较。"""
+"""图片下载与网格图拼接：异步下载候选图，Pillow 拼成带编号网格图供 VLM 比较；
+以图搜图则拼成「原图 | 候选缩略图网格」对比图供 VLM 逐一判定匹配程度。"""
 
 from __future__ import annotations
 
@@ -6,6 +7,7 @@ import asyncio
 import io
 import math
 import ssl
+from collections.abc import Sequence
 
 import aiohttp
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
@@ -160,4 +162,125 @@ async def create_collage(
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, _create_collage_sync, list(image_bytes_list), list(original_urls)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 以图搜图：原图 vs 候选缩略图 对比图
+# ---------------------------------------------------------------------------
+_CMP_TILE = 256  # 候选缩略图格子边长
+_CMP_COLUMNS = 4  # 候选网格列数
+_CMP_ORIGINAL_BOX = 512  # 原图展示框边长（等比缩放居中）
+_CMP_GAP = 24  # 原图与候选网格之间的分隔带宽度
+
+
+def _fit_into(img: Image.Image, box: int) -> Image.Image:
+    """把图片等比缩放并居中贴到 box×box 的白底画布上（不拉伸，便于视觉比对）。"""
+    img = img.convert("RGB")
+    img.thumbnail((box, box), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (box, box), (255, 255, 255))
+    canvas.paste(img, ((box - img.width) // 2, (box - img.height) // 2))
+    return canvas
+
+
+def _create_comparison_sync(
+    original_bytes: bytes, candidate_bytes: list[bytes]
+) -> tuple[bytes | None, list[int]]:
+    """同步拼接「原图 | 编号候选网格」对比图（放入线程池执行）。
+
+    返回 (JPEG 字节, 成功贴入的候选下标列表)；候选按贴入顺序编号 1..K，
+    编号 i 对应返回列表的第 i-1 项，调用方据此映射回结果条目。
+    输出 JPEG 而非 PNG：内容是照片/插画，10 格 PNG 会超过 1MB，JPEG 可缩到几分之一，
+    减轻 VLM 请求体与 token 负担；编号标签为纯黑底白字，压缩后仍清晰。
+    原图解码失败返回 (None, [])。
+    """
+    try:
+        original = _fit_into(Image.open(io.BytesIO(original_bytes)), _CMP_ORIGINAL_BOX)
+    except (IOError, UnidentifiedImageError, Image.DecompressionBombError) as e:
+        logger.warning(f"[serpapi_imgsearch] 原图无法解码，跳过对比图: {e}")
+        return None, []
+
+    tiles: list[Image.Image] = []
+    kept: list[int] = []
+    for i, data in enumerate(candidate_bytes):
+        if not data:
+            continue
+        try:
+            tiles.append(_fit_into(Image.open(io.BytesIO(data)), _CMP_TILE))
+            kept.append(i)
+        except (IOError, UnidentifiedImageError, Image.DecompressionBombError) as e:
+            logger.debug(f"[serpapi_imgsearch] 跳过无法解码的候选缩略图 #{i}: {e}")
+    if not tiles:
+        original.close()
+        return None, []
+
+    columns = min(_CMP_COLUMNS, len(tiles))
+    rows = math.ceil(len(tiles) / columns)
+    grid_w, grid_h = columns * _CMP_TILE, rows * _CMP_TILE
+    left_w = _CMP_ORIGINAL_BOX + _CMP_GAP
+    height = max(_CMP_ORIGINAL_BOX, grid_h)
+    canvas = Image.new("RGB", (left_w + grid_w, height), (255, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+    font = _get_font(24)
+
+    # 左侧原图 + "ORIGINAL" 标签；分隔带画一条灰线
+    canvas.paste(original, (0, 0))
+    draw.rectangle([5, 5, 125, 35], fill="black")
+    draw.text((10, 8), "ORIGINAL", fill="white", font=font)
+    sep_x = _CMP_ORIGINAL_BOX + _CMP_GAP // 2
+    draw.line([(sep_x, 0), (sep_x, height)], fill=(160, 160, 160), width=3)
+
+    for i, tile in enumerate(tiles):
+        row, col = i // columns, i % columns
+        x, y = left_w + col * _CMP_TILE, row * _CMP_TILE
+        canvas.paste(tile, (x, y))
+        # 格子描边：候选图等比居中后四周留白，描边让编号与图片的归属关系一目了然
+        draw.rectangle(
+            [x, y, x + _CMP_TILE - 1, y + _CMP_TILE - 1],
+            outline=(200, 200, 200),
+            width=2,
+        )
+        draw.rectangle([x + 5, y + 5, x + 40, y + 35], fill="black")
+        draw.text((x + 10, y + 8), str(i + 1), fill="white", font=font)
+        tile.close()
+    original.close()
+
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="JPEG", quality=88, optimize=True)
+    return buffer.getvalue(), kept
+
+
+async def download_first(urls: Sequence[str], http: HttpService) -> bytes | None:
+    """按顺序尝试多个候选直链，返回第一个下载成功的字节（全部失败返回 None）。"""
+    for url in urls:
+        if not url:
+            continue
+        data = await download_image(url, http)
+        if data:
+            return data
+    return None
+
+
+async def create_comparison_collage(
+    original_bytes: bytes,
+    candidate_urls: Sequence[str | Sequence[str]],
+    http: HttpService,
+) -> tuple[bytes | None, list[int]]:
+    """下载候选缩略图并与原图拼成对比图。
+
+    candidate_urls 每项可为单个直链，或按优先级排列的多个备选直链（如 Google 缩略图 →
+    原站大图），逐个尝试直到下载成功。返回 (对比图字节, 成功贴入的候选下标列表)，
+    下标对应 candidate_urls 的位置；对比图中的编号 1..K 与该列表顺序一致。
+    """
+    groups = [[c] if isinstance(c, str) else list(c) for c in candidate_urls]
+    results = await asyncio.gather(
+        *[download_first(g, http) for g in groups],
+        return_exceptions=True,
+    )
+    candidate_bytes = [b if isinstance(b, bytes) else b"" for b in results]
+    if not any(candidate_bytes):
+        return None, []
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None, _create_comparison_sync, original_bytes, candidate_bytes
     )

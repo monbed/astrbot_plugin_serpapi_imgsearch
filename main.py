@@ -1,8 +1,10 @@
 """AstrBot SerpApi 搜图插件：仅注册两个 LLM 函数工具。
 
 - ``pic_search``：文字搜图，SerpApi(google_images) 抓候选图 → VLM 淘汰赛选优 → 直接发图。
-- ``reverse_image_search``：以图搜图，取消息中的图 → 转公网 URL → Google Lens 反向检索；
-  启用 SauceNAO 附加引擎后两引擎并发检索，结果合并交 LLM 交叉印证。
+- ``reverse_image_search``：以图搜图，取消息中的图 → 转公网 URL → Google Lens 反向检索
+  （可选 SauceNAO 并发）→ 引擎可信度（SauceNAO 相似度阈值 / Lens exact_matches）打底，
+  灰色地带候选再与原图拼对比图交 VLM 补充判定 → 归纳为 confirmed / suspected / no_match
+  三级结论交 LLM 呈现；只有 no_match 才降级为纯视觉辨识。
 
 不注册指令、不做被动监听；错误统一以 ``error: ...`` 字符串返回给 LLM，不抛出。
 """
@@ -30,6 +32,20 @@ from .core.reverse_search import items_to_dicts as lens_items_to_dicts
 from .core.saucenao import items_to_dicts as saucenao_items_to_dicts
 from .core.saucenao import saucenao_search
 from .core.serpapi_client import SerpApiClient, SerpApiError
+from .core.verify import (
+    DEFAULT_SAUCENAO_EXACT_SIMILARITY,
+    DEFAULT_SAUCENAO_SIMILAR_SIMILARITY,
+    ENGINE_LENS,
+    ENGINE_SAUCENAO,
+    METHOD_ENGINE,
+    METHOD_ENGINE_VLM,
+    VERDICT_CONFIRMED,
+    VERDICT_SUSPECTED,
+    VerifyOutcome,
+    engine_matches,
+    summarize,
+    verify_results,
+)
 
 
 class SerpApiImageSearchPlugin(Star):
@@ -66,6 +82,10 @@ class SerpApiImageSearchPlugin(Star):
 
         # 以图搜图配置
         self.max_results = self._safe_int(self.config.get("max_results"), 5)
+        self.lens_safe_search = bool(self.config.get("lens_safe_search", False))
+        verify_cfg = self._get_nested("reverse_verify", default={}) or {}
+        self.visual_verify = bool(verify_cfg.get("enabled", True))
+        self.send_comparison = bool(verify_cfg.get("send_comparison", False))
         saucenao_cfg = self._get_nested("saucenao", default={}) or {}
         self.saucenao_enabled = bool(saucenao_cfg.get("enabled", False))
         self.saucenao_api_key = str(
@@ -76,6 +96,19 @@ class SerpApiImageSearchPlugin(Star):
         except (TypeError, ValueError):
             hide = 0
         self.saucenao_hide = min(max(hide, 0), 3)
+        # 相似度阈值：exact ≥ similar，越界或非法值回退默认
+        self.saucenao_exact_similarity = self._safe_percent(
+            saucenao_cfg.get("exact_similarity"), DEFAULT_SAUCENAO_EXACT_SIMILARITY
+        )
+        self.saucenao_similar_similarity = self._safe_percent(
+            saucenao_cfg.get("similar_similarity"), DEFAULT_SAUCENAO_SIMILAR_SIMILARITY
+        )
+        if self.saucenao_similar_similarity > self.saucenao_exact_similarity:
+            logger.warning(
+                "[serpapi_imgsearch] saucenao.similar_similarity 高于 exact_similarity，"
+                "已按 exact 阈值取齐。"
+            )
+            self.saucenao_similar_similarity = self.saucenao_exact_similarity
         self.saucenao_dbs: list[int] = []
         for value in saucenao_cfg.get("dbs") or []:
             try:
@@ -131,6 +164,15 @@ class SerpApiImageSearchPlugin(Star):
             return n if n > 0 else default
         except (TypeError, ValueError):
             return default
+
+    @staticmethod
+    def _safe_percent(value: Any, default: float) -> float:
+        """解析 0-100 的百分比阈值，非法或越界回退默认。"""
+        try:
+            n = float(value)
+        except (TypeError, ValueError):
+            return default
+        return n if 0 <= n <= 100 else default
 
     def _get_vlm_provider(self, event: AstrMessageEvent):
         """获取用于选图的视觉模型 Provider。
@@ -220,7 +262,7 @@ class SerpApiImageSearchPlugin(Star):
     async def reverse_image_search(
         self, event: AstrMessageEvent, image_url: str = ""
     ) -> str:
-        """反向检索图片的出处、来源、作者或所属作品。
+        """反向检索图片的出处、来源、作者或所属作品，并已用视觉模型把候选图与原图逐一比对，返回 confirmed/suspected/no_match 结论。收到识图/以图搜图/找出处需求时应首先调用本工具，不要先凭自身视觉猜测。
 
         Args:
             image_url(string): 可选。待检索图片的公网 http/https 直链；留空则自动取当前或被引用消息中的图片。
@@ -235,6 +277,9 @@ class SerpApiImageSearchPlugin(Star):
                 "api_keys.serpapi_keys 中填写（或启用 SauceNAO 附加引擎）后重试。"
             )
 
+        # 原图组件：既用于取公网 URL 兜底，也用于还原字节做视觉比对
+        image_comp = extract_image_from_event(event)
+
         image_url = (image_url or "").strip()
         if image_url.startswith(("http://", "https://")):
             http_url = image_url
@@ -246,7 +291,6 @@ class SerpApiImageSearchPlugin(Star):
                     f"[serpapi_imgsearch] 使用 OneBot 原始上报中的图片直链: {http_url}"
                 )
         if not http_url:
-            image_comp = extract_image_from_event(event)
             if image_comp is None:
                 return (
                     "error: 未在消息中找到图片。请提示用户直接发送一张图片，"
@@ -261,11 +305,16 @@ class SerpApiImageSearchPlugin(Star):
 
         tasks: dict[str, Any] = {}
         if use_lens:
-            tasks["google_lens"] = google_lens_search(
-                self.client, http_url, self.max_results, self.hl
+            tasks[ENGINE_LENS] = google_lens_search(
+                self.client,
+                http_url,
+                self.max_results,
+                self.hl,
+                self.gl,
+                self.lens_safe_search,
             )
         if use_saucenao:
-            tasks["saucenao"] = saucenao_search(
+            tasks[ENGINE_SAUCENAO] = saucenao_search(
                 self.http,
                 self.saucenao_api_key,
                 http_url,
@@ -283,7 +332,7 @@ class SerpApiImageSearchPlugin(Star):
             if isinstance(result, BaseException):
                 logger.error(f"[serpapi_imgsearch] {engine} 检索失败: {result}")
                 errors[engine] = str(result)
-            elif engine == "google_lens":
+            elif engine == ENGINE_LENS:
                 lens_items = result
             else:
                 sauce_items = result
@@ -300,41 +349,122 @@ class SerpApiImageSearchPlugin(Star):
                 "可能的作者或出处，并坦诚告知用户未检索到确切来源。"
             )
 
+        # 核验：引擎可信度（SauceNAO 相似度阈值 / Lens exact_matches）打底，
+        # 灰色地带条目再拼「原图 | 候选缩略图」对比图交 VLM 补充判定
+        if self.visual_verify:
+            original_bytes = await self._get_original_bytes(image_comp, http_url)
+            outcome = await verify_results(
+                original_bytes,
+                lens_items,
+                sauce_items,
+                self._get_vlm_provider(event),
+                self.http,
+                self.saucenao_exact_similarity,
+                self.saucenao_similar_similarity,
+            )
+        else:
+            outcome = VerifyOutcome(
+                matches=engine_matches(
+                    lens_items,
+                    sauce_items,
+                    self.saucenao_exact_similarity,
+                    self.saucenao_similar_similarity,
+                ),
+                method=METHOD_ENGINE,
+                note="已在配置中关闭视觉核验，仅按引擎自带可信度判定",
+            )
+        if outcome.note:
+            logger.info(f"[serpapi_imgsearch] 核验说明：{outcome.note}")
+
+        if self.send_comparison and outcome.comparison_image:
+            try:
+                await event.send(
+                    event.chain_result([Image.fromBytes(outcome.comparison_image)])
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[serpapi_imgsearch] 发送对比图失败: {e}")
+
         return json.dumps(
-            self._build_reverse_payload(lens_items, sauce_items, errors),
+            self._build_reverse_payload(lens_items, sauce_items, errors, outcome),
             ensure_ascii=False,
         )
 
+    async def _get_original_bytes(
+        self, image_comp: Image | None, http_url: str
+    ) -> bytes | None:
+        """还原原图字节：优先消息组件（本地临时文件/内联），否则按公网直链下载。"""
+        data = await self.http.get_image_bytes(image_comp)
+        if data:
+            return data
+        return await download_image(http_url, self.http)
+
     @staticmethod
     def _build_reverse_payload(
-        lens_items: list, sauce_items: list, errors: dict[str, str]
+        lens_items: list,
+        sauce_items: list,
+        errors: dict[str, str],
+        outcome: VerifyOutcome,
     ) -> dict:
-        """合并各引擎结果为交给 LLM 的结构化 payload（不主动发送，交由 LLM 展示）。"""
-        payload: dict = {"success": True}
+        """合并各引擎结果与视觉核验判定为交给 LLM 的结构化 payload（不主动发送，交由 LLM 展示）。"""
+        verdict = summarize(outcome.matches)
+        payload: dict = {
+            "success": True,
+            "verdict": verdict,
+            "verify_method": outcome.method,
+        }
+        if outcome.note:
+            payload["verify_note"] = outcome.note
+
         engine_notes: list[str] = []
         if lens_items:
-            payload["google_lens"] = {
-                "count": len(lens_items),
-                "items": lens_items_to_dicts(lens_items),
-            }
+            items = lens_items_to_dicts(lens_items)
+            for item in items:
+                item["match"] = outcome.matches.get((ENGINE_LENS, item["index"]))
+            payload[ENGINE_LENS] = {"count": len(items), "items": items}
             engine_notes.append("google_lens 为 Google Lens 网页匹配（标题+来源+链接）")
         if sauce_items:
-            payload["saucenao"] = {
-                "count": len(sauce_items),
-                "items": saucenao_items_to_dicts(sauce_items),
-            }
+            items = saucenao_items_to_dicts(sauce_items)
+            for item in items:
+                item["match"] = outcome.matches.get((ENGINE_SAUCENAO, item["index"]))
+            payload[ENGINE_SAUCENAO] = {"count": len(items), "items": items}
             engine_notes.append(
-                "saucenao 为 SauceNAO 相似度检索"
-                "（similarity 越高越可信，明显低于榜首的条目仅供参考）"
+                "saucenao 为 SauceNAO 相似度检索（similarity 为图像哈希级可信度，越高越可信）"
             )
         if errors:
             payload["engine_errors"] = errors
-        payload["instruction"] = (
+
+        method_note = (
+            "match 字段以引擎自带可信度为准（SauceNAO 相似度达阈值 / Lens exact_matches 标记"
+            "直接定级，不会被推翻），其余灰色地带条目由视觉模型对比原图与缩略图补充判定"
+            if outcome.method == METHOD_ENGINE_VLM
+            else "match 字段仅由引擎自带可信度得出（灰色地带条目未做视觉比对）"
+        )
+        common = (
             f"以下是以图搜图结果：{'；'.join(engine_notes)}。"
-            "请用纯文本向用户展示各组结果的要点（标题 / 作者 / 来源 / 完整链接），"
-            "并结合你对图片本身的视觉辨识交叉印证，给出最终可能的作者 / 作品名 / 出处。"
+            f"每个条目的 match 取值：exact=同一张图，similar=同角色/同人物/同作品/同画师的相近图，"
+            f"unrelated=无关，unverified=未能核验；{method_note}。"
+            "请用纯文本向用户展示，标题 / 作者 / 来源 / 完整链接，"
             "请勿使用 Markdown 链接语法，直接输出完整 URL。"
         )
+        if verdict == VERDICT_CONFIRMED:
+            guidance = (
+                "结论等级 confirmed：已找到与原图完全一致的条目（match=exact）。"
+                "请以这些条目为准确认来源（作品名 / 作者 / 出处链接），"
+                "unrelated 条目不要展示；无需再做视觉猜测。"
+            )
+        elif verdict == VERDICT_SUSPECTED:
+            guidance = (
+                "结论等级 suspected：没有完全一致的条目，但有 match=similar 的条目。"
+                "请仅基于这些条目输出「疑似」的角色名 / 作品名 / 作者 / 来源，"
+                "明确告知用户这是相似匹配而非同图；unrelated 条目不要展示。"
+            )
+        else:
+            guidance = (
+                "结论等级 no_match：候选条目均与原图无关或无法核验。"
+                "请降级为你自身的视觉辨识：分析画风、角色、场景、文字等特征给出推测，"
+                "并坦诚告知用户反向检索未命中；unverified 条目可作参考但不要当作结论。"
+            )
+        payload["instruction"] = f"{common}{guidance}"
         return payload
 
     async def terminate(self) -> None:

@@ -253,6 +253,26 @@ class HttpService:
                 logger.warning(f"[serpapi_imgsearch] uguu 上传失败: HTTP {resp.status}")
         return None
 
+    async def get_image_bytes(self, image: Image | None) -> bytes | None:
+        """还原消息图片组件的字节：优先框架解析器（兼容预处理落地的本地临时文件），失败再按源字符串本地读取。
+
+        不做网络下载：组件源为 http(s) 直链时返回 None，由调用方自行下载。
+        """
+        if image is None:
+            return None
+        raw = (image.url or image.file or "").strip()
+        if raw.startswith(("http://", "https://")):
+            return None
+        try:
+            b64 = await image.convert_to_base64()
+            if b64:
+                return base64.b64decode(b64)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(
+                f"[serpapi_imgsearch] convert_to_base64 还原图片失败，回退本地读取: {e}"
+            )
+        return await self.read_image_bytes(raw)
+
     async def get_public_url_for_image(self, image: Image) -> str | None:
         """取图片的公网 URL：已是 http(s) 直接复用，否则用 convert_to_base64() 还原字节上传图床。"""
         if image is None:
@@ -272,18 +292,7 @@ class HttpService:
             )
             return None
 
-        # 优先用框架解析器还原字节（兼容预处理落地的本地临时文件）；失败再回退到按源字符串本地读取。
-        image_bytes: bytes | None = None
-        try:
-            b64 = await image.convert_to_base64()
-            if b64:
-                image_bytes = base64.b64decode(b64)
-        except Exception as e:  # noqa: BLE001
-            logger.debug(
-                f"[serpapi_imgsearch] convert_to_base64 还原图片失败，回退本地读取: {e}"
-            )
-        if not image_bytes:
-            image_bytes = await self.read_image_bytes(raw)
+        image_bytes = await self.get_image_bytes(image)
         if not image_bytes:
             logger.warning("[serpapi_imgsearch] 读取图片字节失败，无法上传图床。")
             return None

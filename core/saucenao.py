@@ -46,6 +46,7 @@ class SauceNaoResultItem:
     title: str
     author: str
     urls: list[str]
+    thumbnail: str = ""  # header.thumbnail：SauceNAO 侧缓存的结果缩略图，用于视觉比对
 
 
 def _pick_str(data: dict, keys: tuple[str, ...]) -> str:
@@ -161,6 +162,7 @@ async def saucenao_search(
         title = _pick_str(res_data, _TITLE_KEYS)
         if not (urls or title):
             continue
+        thumbnail = str(res_header.get("thumbnail") or "").strip()
         items.append(
             SauceNaoResultItem(
                 similarity=similarity,
@@ -168,6 +170,7 @@ async def saucenao_search(
                 title=title,
                 author=_pick_str(res_data, _AUTHOR_KEYS),
                 urls=urls,
+                thumbnail=thumbnail if thumbnail.startswith("http") else "",
             )
         )
 

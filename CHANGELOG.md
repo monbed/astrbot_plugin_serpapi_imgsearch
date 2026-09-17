@@ -2,6 +2,24 @@
 
 本文件记录本插件的重要变更，版本号遵循语义化版本。
 
+## [1.4.0] - 2026-09-18
+
+### 新增
+- 以图搜图新增**两层核验**，结论随 payload 返回给 LLM：
+  1. **引擎可信度优先**：SauceNAO 的 `similarity` 是图像哈希级的量化可信度，达 `saucenao.exact_similarity`（默认 85%）直接判定 `exact`、达 `saucenao.similar_similarity`（默认 65%）至少判定 `similar`；Google Lens 带 `exact_matches` 标记的条目判定 `exact`。这些判定不依赖视觉模型，也不会被其推翻。
+  2. **视觉模型补充判定**：仅把引擎尚未定为 `exact` 的候选缩略图与原图拼成「原图 | 编号候选网格」对比图，交视觉模型逐条判定 `exact` / `similar` / `unrelated`；视觉判定只能在引擎下限之上升级（如 `similar` → `exact`），或为无下限条目给出判定。
+  - 归纳三级结论：`confirmed`（存在同图 → 直接确认来源）/ `suspected`（无同图但有相似 → 输出疑似名称 / 来源）/ `no_match`（全部无关或无法核验 → 才降级为 LLM 自身的视觉辨识）。
+- 双引擎均适配：Google Lens 取 `visual_matches[].thumbnail`（gstatic 缩略图不可达时退回 `image` 原站大图）并携带 `exact_matches` 标记；SauceNAO 取 `results[].header.thumbnail`。每个结果条目新增 `match` 字段，Lens 条目另带 `exact_matches`。
+- Google Lens 现默认传 `safe=off`，并把 `region.gl` 作为 `country` 参数传入：实测 Google 默认安全搜索会对「疑似」成人内容的缩略图打码，连 SFW 插画也常被误伤，打码后的缩略图无法用于视觉比对。新配置 `lens_safe_search`（默认关）可重新开启安全搜索；SauceNAO 的成人内容过滤仍由 `saucenao.hide` 控制。
+- 视觉模型不可用（未配置 / 原图字节读取失败 / 缩略图全部下载失败 / VLM 调用失败）时，灰色地带条目保持引擎下限（`unverified` 或 `similar`），不影响引擎已定级的条目。payload 的 `verify_method`（`engine` / `engine+vlm`）与 `verify_note` 字段说明实际采用的判定方式。
+- 新配置：`saucenao.exact_similarity`、`saucenao.similar_similarity`（相似度阈值，%）；`reverse_verify.enabled`（默认开，关闭则只按引擎可信度判定）、`reverse_verify.send_comparison`（默认关，开启后把对比图一并发到会话供用户自行核对）。
+- `vlm_provider_id` 现同时用于以图搜图的视觉比对（留空仍用当前会话模型）。
+
+### 变更
+- **技能流程重排**：`skills/image-search/SKILL.md` 改为「第一步必须调用 `reverse_image_search` → 按 `verdict` 分流 → 仅 `no_match` 时降级为纯视觉辨识」，不再要求 LLM 先做视觉辨识（此前该步骤常被模型跳过或反客为主）。`reverse_image_search` 的工具描述同步强调应首先调用。
+- payload 的 `instruction` 按结论等级给出差异化的呈现要求（confirmed 不再视觉猜测、suspected 明示为相似匹配、no_match 才做视觉推理）。
+- 原图字节读取抽为 `HttpService.get_image_bytes()`，图床上传路径复用该逻辑。
+
 ## [1.3.0] - 2026-08-09
 
 ### 新增
