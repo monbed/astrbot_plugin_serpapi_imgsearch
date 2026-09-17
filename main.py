@@ -86,6 +86,9 @@ class SerpApiImageSearchPlugin(Star):
         verify_cfg = self._get_nested("reverse_verify", default={}) or {}
         self.visual_verify = bool(verify_cfg.get("enabled", True))
         self.send_comparison = bool(verify_cfg.get("send_comparison", False))
+        self.skip_vlm_when_confirmed = bool(
+            verify_cfg.get("skip_vlm_when_confirmed", True)
+        )
         saucenao_cfg = self._get_nested("saucenao", default={}) or {}
         self.saucenao_enabled = bool(saucenao_cfg.get("enabled", False))
         self.saucenao_api_key = str(
@@ -361,6 +364,7 @@ class SerpApiImageSearchPlugin(Star):
                 self.http,
                 self.saucenao_exact_similarity,
                 self.saucenao_similar_similarity,
+                self.skip_vlm_when_confirmed,
             )
         else:
             outcome = VerifyOutcome(

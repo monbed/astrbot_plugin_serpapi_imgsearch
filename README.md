@@ -40,6 +40,7 @@
 | `lens_safe_search` | Google Lens 安全搜索。默认关闭（`safe=off`）：开启后 Google 会对疑似成人内容的缩略图打码，SFW 插画也常被误伤，打码缩略图无法用于视觉比对。 | false |
 | `reverse_verify.enabled` | 以图搜图视觉核验：把引擎未定为同图的候选缩略图与原图拼对比图交 VLM 补充判定。关闭则只按引擎自带可信度判定。 | true |
 | `reverse_verify.send_comparison` | 把「原图 \| 编号候选网格」对比图一并发到会话，便于用户自行核对。 | false |
+| `reverse_verify.skip_vlm_when_confirmed` | 引擎可信度已判出同图（结论 confirmed）时跳过视觉比对，省去一次数十秒的多图 VLM 调用。 | true |
 
 3. 文字搜图与以图搜图的视觉核验都依赖**视觉/多模态模型**：请配置 `vlm_provider_id`，或确保当前会话的默认对话模型支持图片输入。
 

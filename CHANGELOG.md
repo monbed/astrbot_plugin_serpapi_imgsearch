@@ -2,6 +2,11 @@
 
 本文件记录本插件的重要变更，版本号遵循语义化版本。
 
+## [1.4.1] - 2026-09-18
+
+### 变更
+- 引擎可信度已判出同图（SauceNAO 相似度达 `exact_similarity` 或 Lens `exact_matches`）时**跳过视觉比对**：此时结论已是 `confirmed`，VLM 只能给灰色地带条目补判、无法改变结论，却要多等一次多图调用（实测约 80 秒）。未进 VLM 的条目保持引擎下限（`similar` / `unverified`），`verify_note` 说明跳过原因。新配置 `reverse_verify.skip_vlm_when_confirmed`（默认开）可关闭此短路。
+
 ## [1.4.0] - 2026-09-18
 
 ### 新增

@@ -158,6 +158,12 @@
         "description": "把对比图发给用户",
         "hint": "开启后以图搜图会把「原图 | 编号候选网格」对比图一并发送到会话，便于用户自行核对。",
         "default": false
+      },
+      "skip_vlm_when_confirmed": {
+        "type": "bool",
+        "description": "引擎已判定同图时跳过视觉比对",
+        "hint": "默认开启：SauceNAO 相似度达阈值或 Lens 标记 exact_matches 时结论已是 confirmed，视觉比对只能给灰色地带条目补判、无法改变结论，却要多等一次多图 VLM 调用（数十秒）。关闭后即使已 confirmed 也会把剩余候选交 VLM 补判。",
+        "default": true
       }
     }
   }

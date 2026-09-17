@@ -121,10 +121,20 @@ async def verify_results(
     http: HttpService,
     exact_similarity: float = DEFAULT_SAUCENAO_EXACT_SIMILARITY,
     similar_similarity: float = DEFAULT_SAUCENAO_SIMILAR_SIMILARITY,
+    skip_vlm_when_confirmed: bool = True,
 ) -> VerifyOutcome:
-    """引擎可信度打底，再对灰色地带候选拼对比图交 VLM 补充判定。"""
+    """引擎可信度打底，再对灰色地带候选拼对比图交 VLM 补充判定。
+
+    skip_vlm_when_confirmed=True 时，引擎层一旦已判出 exact（结论已是 confirmed），
+    直接跳过 VLM：视觉比对只能升级灰色地带条目，无法改变结论等级，却要多等一次
+    多图 VLM 调用（实测数十秒）。
+    """
     floor = engine_matches(lens_items, sauce_items, exact_similarity, similar_similarity)
     outcome = VerifyOutcome(matches=dict(floor), method=METHOD_ENGINE)
+
+    if skip_vlm_when_confirmed and summarize(floor) == VERDICT_CONFIRMED:
+        outcome.note = "引擎可信度已判定存在同图（confirmed），跳过视觉比对"
+        return outcome
 
     candidates = collect_candidates(lens_items, sauce_items, floor)
     if not candidates:
