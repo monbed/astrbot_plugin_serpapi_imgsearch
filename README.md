@@ -29,6 +29,7 @@
 | `saucenao.exact_similarity` | SauceNAO 相似度达此值（%）直接判定同图（`exact`），不交视觉模型、不会被推翻。 | 85 |
 | `saucenao.similar_similarity` | SauceNAO 相似度达此值（%）至少判定相似（`similar`），视觉模型只能升级不能降级。 | 65 |
 | `vlm_provider_id` | 文字搜图筛选候选图、以图搜图原图 vs 候选图比对所用的视觉 Provider ID。留空则用当前会话默认模型（需支持图片输入）。 | 空 |
+| `vlm_image_format` | 传给视觉模型（VLM）的图片引用格式：`data_uri`（标准 `data:image/png\|jpeg;base64,...`，兼容 AstrBot ≥ 4.26.0 与 AGY 等第三方后端）、`temp_file`（本地临时文件，用完自动清理，全版本兼容）、`base64`（旧版 `base64://` 协议）。 | `data_uri` |
 | `batch_size` | 每轮淘汰赛单批处理的图片数量。 | 16 |
 | `default_scrape_count` | 文字搜图默认抓取的候选图数量（建议 16 的倍数）。 | 16 |
 | `region.gl` | 搜索国家/地区代码（Google `gl`，Lens 映射为 `country`），如 `us`、`cn`、`jp`。 | us |

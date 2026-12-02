@@ -12,7 +12,7 @@ from astrbot.api.provider import Provider
 from .composer import create_collage
 from .image_utils import HttpService
 from .serpapi_client import SerpApiClient
-from .vlm import select_from_collage
+from .vlm import DEFAULT_VLM_IMAGE_FORMAT, select_from_collage
 
 # google_images 每页约 100 条，最多翻几页防止失控
 _MAX_PAGES = 10
@@ -67,6 +67,7 @@ async def _process_batch(
     http: HttpService,
     label: str = "",
     max_selection: int | None = None,
+    image_format: str = DEFAULT_VLM_IMAGE_FORMAT,
 ) -> list[str]:
     """处理单个批次：拼网格图 → VLM 选优 → 返回选中的原始 URL（受 sem 限流）。"""
     async with sem:
@@ -80,6 +81,7 @@ async def _process_batch(
             len(successful_urls),
             vlm_provider,
             max_selection,
+            image_format=image_format,
         )
     winners: list[str] = []
     for index in selected_indices:
@@ -98,6 +100,7 @@ async def run_tournament(
     vlm_provider: Provider,
     http: HttpService,
     batch_size: int = 16,
+    image_format: str = DEFAULT_VLM_IMAGE_FORMAT,
 ) -> str | None:
     """淘汰赛式筛选：分批拼图 → VLM 选优 → 反复直到剩 1 张。
 
@@ -150,6 +153,7 @@ async def run_tournament(
                     http,
                     label=f"第 {round_num} 轮·第 {i}/{total_batches} 批",
                     max_selection=batch_max_selection,
+                    image_format=image_format,
                 )
                 for i, batch in enumerate(batches, 1)
                 if batch

@@ -24,7 +24,13 @@ from .composer import create_comparison_collage
 from .image_utils import HttpService
 from .reverse_search import SearchResultItem
 from .saucenao import SauceNaoResultItem
-from .vlm import MATCH_EXACT, MATCH_SIMILAR, MATCH_UNRELATED, verify_matches
+from .vlm import (
+    DEFAULT_VLM_IMAGE_FORMAT,
+    MATCH_EXACT,
+    MATCH_SIMILAR,
+    MATCH_UNRELATED,
+    verify_matches,
+)
 
 MATCH_UNVERIFIED = "unverified"
 
@@ -122,6 +128,7 @@ async def verify_results(
     exact_similarity: float = DEFAULT_SAUCENAO_EXACT_SIMILARITY,
     similar_similarity: float = DEFAULT_SAUCENAO_SIMILAR_SIMILARITY,
     skip_vlm_when_confirmed: bool = True,
+    image_format: str = DEFAULT_VLM_IMAGE_FORMAT,
 ) -> VerifyOutcome:
     """引擎可信度打底，再对灰色地带候选拼对比图交 VLM 补充判定。
 
@@ -154,7 +161,9 @@ async def verify_results(
         outcome.note = "候选缩略图下载/拼接失败，未能做视觉比对"
         return outcome
 
-    verdicts = await verify_matches(png, len(kept), vlm_provider)
+    verdicts = await verify_matches(
+        png, len(kept), vlm_provider, image_format=image_format
+    )
     outcome.comparison_image = png
     if not verdicts:
         outcome.note = "视觉模型比对失败，灰色地带条目仅按引擎可信度判定"

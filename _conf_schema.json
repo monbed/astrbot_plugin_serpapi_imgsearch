@@ -6,6 +6,23 @@
     "hint": "文字搜图用它筛选候选图，以图搜图用它做原图 vs 候选图比对。留空则用当前会话默认模型（需支持图片输入）。",
     "default": ""
   },
+  "vlm_image_format": {
+    "type": "string",
+    "description": "传给视觉模型(VLM)的图片格式",
+    "hint": "控制调用 VLM 时传入的图片引用格式。默认 data_uri（标准 data:image/...;base64,...），兼容 AstrBot ≥ 4.26.0 内置模型与 AGY 等第三方后端，并自动将 WebP/GIF 等原图归一化为 PNG/JPEG；若使用旧版 AstrBot（< 4.26.0）的 Claude/Gemini 可改选 temp_file（本地临时文件）；若某后端仅识别 AstrBot 私有协议可选 base64（base64://）。",
+    "options": ["data_uri", "temp_file", "base64"],
+    "labels": [
+      "标准 Data URI（data:image/...;base64,...，推荐）",
+      "本地临时文件（全版本兼容）",
+      "base64:// 协议（旧版兼容）"
+    ],
+    "subtitles": [
+      "纯内存编码，自动归一化为 PNG/JPEG，兼容 AstrBot ≥ 4.26.0 与 AGY 等第三方后端",
+      "写为 .png/.jpg 临时文件传本地路径，调用后自动清理，兼容 AstrBot < 4.26.0 旧版",
+      "沿用 AstrBot 私有 base64:// 前缀，仅在自定义后端明确要求时使用"
+    ],
+    "default": "data_uri"
+  },
   "batch_size": {
     "type": "int",
     "description": "每轮淘汰赛单批处理的图片数量",

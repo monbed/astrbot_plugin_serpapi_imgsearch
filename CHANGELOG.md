@@ -2,6 +2,15 @@
 
 本文件记录本插件的重要变更，版本号遵循语义化版本。
 
+## [1.4.3] - 2026-12-02
+
+### 新增
+- 新增配置项 `vlm_image_format`，支持在管理面板选择传给视觉模型（VLM）的图片引用格式：
+  - `data_uri`（默认，推荐）：标准 `data:image/png;base64,...` / `data:image/jpeg;base64,...`，兼容 AstrBot ≥ 4.26.0 内置提供商与不识别 AstrBot 私有 `base64://` 协议的第三方后端（如 AGY）；
+  - `temp_file`：落盘为 `.png`/`.jpg` 临时文件并传本地路径，调用结束后自动清理，兼容不支持 `data:` 的 AstrBot < 4.26.0 旧版 Claude/Gemini 提供商；
+  - `base64`：沿用原 `base64://` 前缀，供仅认该写法的自定义后端使用。
+- `data_uri` 与 `temp_file` 模式会自动将非 PNG/JPEG 的原图字节（如 WebP、GIF）经 Pillow 归一化为 PNG（含透明通道）或 JPEG，覆盖文字搜图（`select_from_collage`）、以图搜图对比核验（`verify_matches`）和无果降级辨识（`describe_image`）三处 VLM 调用。
+
 ## [1.4.2] - 2026-09-18
 
 ### 变更

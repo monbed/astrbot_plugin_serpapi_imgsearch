@@ -47,7 +47,11 @@ from .core.verify import (
     summarize,
     verify_results,
 )
-from .core.vlm import describe_image
+from .core.vlm import (
+    VLM_IMAGE_FORMATS,
+    describe_image,
+    normalize_image_format,
+)
 
 
 class SerpApiImageSearchPlugin(Star):
@@ -76,6 +80,17 @@ class SerpApiImageSearchPlugin(Star):
 
         # 文字搜图配置
         self.vlm_provider_id = str(self.config.get("vlm_provider_id") or "").strip()
+        raw_vlm_image_format = self.config.get("vlm_image_format")
+        self.vlm_image_format = normalize_image_format(raw_vlm_image_format)
+        if (
+            raw_vlm_image_format is not None
+            and str(raw_vlm_image_format).strip()
+            and str(raw_vlm_image_format).strip().lower() not in VLM_IMAGE_FORMATS
+        ):
+            logger.warning(
+                f"[serpapi_imgsearch] 未知的 vlm_image_format 配置 {raw_vlm_image_format!r}，"
+                f"已回退为默认值 {self.vlm_image_format!r}。"
+            )
         # 拼图为 4 列网格，batch_size 过大会生成超大图片，钳制上限
         self.batch_size = min(self._safe_int(self.config.get("batch_size"), 16), 64)
         self.default_scrape_count = self._safe_int(
@@ -239,7 +254,12 @@ class SerpApiImageSearchPlugin(Star):
 
         try:
             winner_url = await run_tournament(
-                image_urls, query, vlm_provider, self.http, self.batch_size
+                image_urls,
+                query,
+                vlm_provider,
+                self.http,
+                self.batch_size,
+                image_format=self.vlm_image_format,
             )
         except Exception as e:  # noqa: BLE001
             logger.error(f"[serpapi_imgsearch] VLM 淘汰赛异常: {e}", exc_info=True)
@@ -371,6 +391,7 @@ class SerpApiImageSearchPlugin(Star):
                 self.saucenao_exact_similarity,
                 self.saucenao_similar_similarity,
                 self.skip_vlm_when_confirmed,
+                image_format=self.vlm_image_format,
             )
         else:
             outcome = VerifyOutcome(
@@ -426,7 +447,9 @@ class SerpApiImageSearchPlugin(Star):
         if not original_bytes:
             logger.warning("[serpapi_imgsearch] 无法读取原图字节，跳过降级视觉辨识")
             return ""
-        return await describe_image(original_bytes, provider)
+        return await describe_image(
+            original_bytes, provider, image_format=self.vlm_image_format
+        )
 
     @staticmethod
     def _no_tools_instruction(visual_analysis: str) -> str:
