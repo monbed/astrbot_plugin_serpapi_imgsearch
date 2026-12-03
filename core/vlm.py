@@ -17,6 +17,7 @@ from PIL import Image
 
 from astrbot.api import logger
 from astrbot.api.provider import Provider
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 # 单张拼图保留的图片比例（候选数 >10 时按比例取，至少 1 张）
 SELECTION_RATIO = 0.12
@@ -62,8 +63,12 @@ async def _as_png_or_jpeg(data: bytes) -> tuple[bytes, str]:
 
 
 def _write_temp_file(data: bytes, suffix: str) -> str:
-    """把图片写进系统临时目录，返回绝对路径。"""
-    fd, path = tempfile.mkstemp(prefix="serpapi_imgsearch_", suffix=suffix)
+    """把图片写进 AstrBot 的临时目录（data/temp），返回绝对路径。"""
+    directory = get_astrbot_temp_path()
+    os.makedirs(directory, exist_ok=True)
+    fd, path = tempfile.mkstemp(
+        prefix="serpapi_imgsearch_", suffix=suffix, dir=directory
+    )
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)

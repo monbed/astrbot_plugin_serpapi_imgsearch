@@ -9,7 +9,7 @@
   "vlm_image_format": {
     "type": "string",
     "description": "图片传给视觉模型的写法",
-    "hint": "一般保持默认。只有当视觉模型的提供商不认 base64:// 写法（日志里视觉模型调用因图片 URL 协议不支持而失败，例如某些第三方提供商插件）时才换成另外两种，它们都会把 WebP、GIF 等图片先转成 PNG/JPEG。data_uri：标准 Data URI，需要 AstrBot ≥ 4.26.0，更早版本内置的 Claude / Gemini 提供商不识别它。temp_file：把图片写成临时文件、把本地路径（不带 file:// 前缀）传给视觉模型，调用结束后删除；提供商要能读到 AstrBot 所在机器上的文件。",
+    "hint": "一般保持默认。只有当视觉模型的提供商不认 base64:// 写法（日志里视觉模型调用因图片 URL 协议不支持而失败，例如某些第三方提供商插件）时才换成另外两种，它们都会把 WebP、GIF 等图片先转成 PNG/JPEG。data_uri：标准 Data URI，需要 AstrBot ≥ 4.26.0，更早版本内置的 Claude / Gemini 提供商不识别它。temp_file：把图片写到 AstrBot 的 data/temp 目录、把本地路径（不带 file:// 前缀）传给视觉模型，调用结束后删除；提供商要能读到这个目录，有的提供商插件需要先把它加进允许读取的目录。",
     "options": ["base64", "data_uri", "temp_file"],
     "labels": [
       "base64://（默认）",

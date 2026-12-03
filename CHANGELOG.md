@@ -2,18 +2,32 @@
 
 本文件记录本插件的重要变更，版本号遵循语义化版本。
 
-## [1.5.0] - 2026-12-03
-
-### 新增
-- 新配置 `vlm_image_format`：选择图片传给视觉模型的写法，文字搜图筛选、以图搜图比对、检索无果时的视觉辨识三处调用共用。
-  - `base64`（默认）：`base64://...`，与此前版本的行为一致，AstrBot 内置提供商都支持。
-  - `data_uri`：标准 `data:image/...;base64,...`。需要 AstrBot ≥ 4.26.0：更早版本内置的 Claude / Gemini 提供商不识别 Data URI。
-  - `temp_file`：把图片写成系统临时目录下的文件，把本地路径（不带 `file://` 前缀）传给视觉模型，调用结束后删除。
-  - 后两种供不认 `base64://` 的第三方提供商使用（此前这类提供商下视觉模型调用会全部失败），只发送 PNG / JPEG：WebP、GIF 等原图先转码，动图取首帧。
+## [1.5.1] - 2026-12-03
 
 ### 变更
-- `metadata.yaml` 声明 `astrbot_version: ">=4.24.2"`：随插件提供的 `skills/` 从这个版本起才会被加载。更早的 AstrBot 会拒绝加载本插件，并提示版本不满足要求。
+- `vlm_image_format` 选 `temp_file` 时，临时图片改写到 AstrBot 的 `data/temp` 目录（此前写在系统临时目录），调用结束后照常删除。视觉模型的提供商如果限制可读取的目录，需要放行的是这个目录。
+
+### 文档
+- 补回 1.4.3 的记录，并更正 1.5.0 的记录（原先把 1.4.3 已有的 `vlm_image_format` 写成了新配置）。
+
+## [1.5.0] - 2026-12-03
+
+### 变更
+- `vlm_image_format` 的默认值由 `data_uri` 改回 `base64`，即 1.4.2 及更早版本的行为：AstrBot 4.26.0 之前内置的 Claude / Gemini 提供商不识别 Data URI，默认用它会让这些环境下的视觉模型调用失败。已经保存过的配置不受影响；视觉模型的提供商不认 `base64://` 时，请手动改成 `data_uri` 或 `temp_file`。
+- `metadata.yaml` 声明 `astrbot_version: ">=4.24.2"`：AstrBot 从这个版本起支持随插件提供 `skills/`。更早的 AstrBot 会拒绝加载本插件，并提示版本不满足要求。
 - `metadata.yaml` 补充市场分类（`category: utility`）、搜索标签（`tags`）和问题反馈链接（`links.issues`）。
+
+### 修复
+- `data_uri` 与 `temp_file` 下图片无法解码时，不再把原始字节标成 JPEG 发给视觉模型，改为跳过这次调用；写临时文件失败时同样跳过。
+
+## [1.4.3] - 2026-12-02
+
+### 新增
+- 新增配置项 `vlm_image_format`，支持在管理面板选择传给视觉模型（VLM）的图片引用格式：
+  - `data_uri`（默认，推荐）：标准 `data:image/png;base64,...` / `data:image/jpeg;base64,...`，兼容 AstrBot ≥ 4.26.0 内置提供商与不识别 AstrBot 私有 `base64://` 协议的第三方后端（如 AGY）；
+  - `temp_file`：落盘为 `.png`/`.jpg` 临时文件并传本地路径，调用结束后自动清理，兼容不支持 `data:` 的 AstrBot < 4.26.0 旧版 Claude/Gemini 提供商；
+  - `base64`：沿用原 `base64://` 前缀，供仅认该写法的自定义后端使用。
+- `data_uri` 与 `temp_file` 模式会自动将非 PNG/JPEG 的原图字节（如 WebP、GIF）经 Pillow 归一化为 PNG（含透明通道）或 JPEG，覆盖文字搜图（`select_from_collage`）、以图搜图对比核验（`verify_matches`）和无果降级辨识（`describe_image`）三处 VLM 调用。
 
 ## [1.4.2] - 2026-09-18
 

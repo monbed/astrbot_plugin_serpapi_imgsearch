@@ -14,7 +14,10 @@ import importlib.util
 import io
 import json
 import logging
+import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -25,6 +28,14 @@ from PIL import Image
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 LOGGER_NAME = "serpapi_imgsearch_test"
+_SCRATCH = os.path.join(
+    os.path.realpath(tempfile.gettempdir()), f"serpapi_imgsearch_test_{os.getpid()}"
+)
+ASTRBOT_TEMP_DIR = os.path.join(_SCRATCH, "data", "temp")
+
+
+def tearDownModule() -> None:
+    shutil.rmtree(_SCRATCH, ignore_errors=True)
 
 
 def _install_stubs() -> None:
@@ -53,6 +64,11 @@ def _install_stubs() -> None:
             "Reply": type("Reply", (), {}),
         },
         "astrbot.api.star": {"Star": Star, "Context": object},
+        "astrbot.core": {},
+        "astrbot.core.utils": {},
+        "astrbot.core.utils.astrbot_path": {
+            "get_astrbot_temp_path": lambda: ASTRBOT_TEMP_DIR
+        },
     }
     for name, attrs in stubs.items():
         module = types.ModuleType(name)
@@ -153,7 +169,9 @@ class ImageRefTest(unittest.IsolatedAsyncioTestCase):
                     if name == "webp with alpha":
                         self.assertEqual(rgba[3], 120)
                     if name == "animated gif":
-                        self.assertTrue(rgba[0] > 200 and rgba[2] < 50, "应取首帧（红色）")
+                        self.assertTrue(
+                            rgba[0] > 200 and rgba[2] < 50, "应取首帧（红色）"
+                        )
 
     async def test_undecodable_image_gives_none_and_skips_the_model_call(self):
         for image_format in ("data_uri", "temp_file"):
@@ -167,7 +185,9 @@ class ImageRefTest(unittest.IsolatedAsyncioTestCase):
                         junk, "cat", 4, provider, None, image_format
                     )
                     verdicts = await vlm.verify_matches(junk, 2, provider, image_format)
-                self.assertEqual((text, picked, verdicts, provider.refs), ("", [], {}, []))
+                self.assertEqual(
+                    (text, picked, verdicts, provider.refs), ("", [], {}, [])
+                )
 
     async def test_calls_default_to_base64(self):
         provider = FakeProvider('{"selected_indices": [2], "verdicts": {"1": "exact"}}')
@@ -184,6 +204,7 @@ class TempFileTest(unittest.IsolatedAsyncioTestCase):
         async with vlm._image_ref(png, "temp_file") as ref:
             self.assertFalse(ref.startswith("file:"), ref)
             self.assertTrue(Path(ref).is_absolute() and Path(ref).is_file(), ref)
+            self.assertEqual(str(Path(ref).parent), ASTRBOT_TEMP_DIR)
         self.assertFalse(Path(ref).exists())
 
     async def test_file_is_removed_when_the_body_raises(self):
@@ -218,7 +239,7 @@ class TempFileTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(
             vlm.describe_image(make_image("PNG"), provider, "temp_file")
         )
-        await started.wait()
+        await asyncio.wait_for(started.wait(), 10)
         self.assertTrue(Path(refs[0]).is_file())
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -228,7 +249,9 @@ class TempFileTest(unittest.IsolatedAsyncioTestCase):
     async def test_write_failure_skips_the_model_call(self):
         provider = FakeProvider("unused")
         with (
-            mock.patch.object(vlm.tempfile, "mkstemp", side_effect=OSError("disk full")),
+            mock.patch.object(
+                vlm.tempfile, "mkstemp", side_effect=OSError("disk full")
+            ),
             self.assertLogs(LOGGER_NAME, "WARNING") as logs,
         ):
             text = await vlm.describe_image(make_image("PNG"), provider, "temp_file")
@@ -249,8 +272,12 @@ class PluginChainTest(unittest.IsolatedAsyncioTestCase):
     def test_config_parsing(self):
         self.assertEqual(self.image_format_of(), "base64")
         self.assertEqual(self.image_format_of(vlm_image_format=""), "base64")
-        self.assertEqual(self.image_format_of(vlm_image_format=" data_uri "), "data_uri")
-        self.assertEqual(self.image_format_of(vlm_image_format="temp_file"), "temp_file")
+        self.assertEqual(
+            self.image_format_of(vlm_image_format=" data_uri "), "data_uri"
+        )
+        self.assertEqual(
+            self.image_format_of(vlm_image_format="temp_file"), "temp_file"
+        )
         with self.assertLogs(LOGGER_NAME, "WARNING") as logs:
             self.assertEqual(self.image_format_of(vlm_image_format="file://"), "base64")
         self.assertIn("file://", logs.output[0])
@@ -272,13 +299,19 @@ class PluginChainTest(unittest.IsolatedAsyncioTestCase):
             ("temp_file", "file.png"),
         ):
             with self.subTest(image_format):
-                config = {} if image_format is None else {"vlm_image_format": image_format}
+                config = (
+                    {} if image_format is None else {"vlm_image_format": image_format}
+                )
                 plugin = self.make_plugin(**config)
                 provider = FakeProvider('{"selected_indices": [1]}')
                 with (
-                    mock.patch.object(plugin, "_get_vlm_provider", return_value=provider),
                     mock.patch.object(
-                        plugin_main, "fetch_image_urls", mock.AsyncMock(return_value=urls)
+                        plugin, "_get_vlm_provider", return_value=provider
+                    ),
+                    mock.patch.object(
+                        plugin_main,
+                        "fetch_image_urls",
+                        mock.AsyncMock(return_value=urls),
                     ),
                     mock.patch.object(
                         forward_search,
@@ -307,9 +340,13 @@ class PluginChainTest(unittest.IsolatedAsyncioTestCase):
         with (
             mock.patch.object(plugin, "_get_vlm_provider", return_value=provider),
             mock.patch.object(
-                plugin, "_get_original_bytes", mock.AsyncMock(return_value=self.original)
+                plugin,
+                "_get_original_bytes",
+                mock.AsyncMock(return_value=self.original),
             ),
-            mock.patch.object(plugin_main, "extract_image_from_event", return_value=None),
+            mock.patch.object(
+                plugin_main, "extract_image_from_event", return_value=None
+            ),
             mock.patch.object(
                 plugin_main, "google_lens_search", mock.AsyncMock(return_value=[item])
             ),
@@ -336,7 +373,10 @@ class PluginChainTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_reverse_search_data_uri_and_temp_file(self):
-        for image_format, kind in (("data_uri", "image/jpeg"), ("temp_file", "file.jpg")):
+        for image_format, kind in (
+            ("data_uri", "image/jpeg"),
+            ("temp_file", "file.jpg"),
+        ):
             with self.subTest(image_format):
                 _payload, provider = await self.run_reverse_search(image_format)
                 (cmp_kind, cmp_bytes), (orig_kind, orig_bytes) = provider.seen
