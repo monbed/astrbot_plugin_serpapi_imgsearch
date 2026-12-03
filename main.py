@@ -47,11 +47,7 @@ from .core.verify import (
     summarize,
     verify_results,
 )
-from .core.vlm import (
-    VLM_IMAGE_FORMATS,
-    describe_image,
-    normalize_image_format,
-)
+from .core.vlm import DEFAULT_VLM_IMAGE_FORMAT, VLM_IMAGE_FORMATS, describe_image
 
 
 class SerpApiImageSearchPlugin(Star):
@@ -80,17 +76,14 @@ class SerpApiImageSearchPlugin(Star):
 
         # 文字搜图配置
         self.vlm_provider_id = str(self.config.get("vlm_provider_id") or "").strip()
-        raw_vlm_image_format = self.config.get("vlm_image_format")
-        self.vlm_image_format = normalize_image_format(raw_vlm_image_format)
-        if (
-            raw_vlm_image_format is not None
-            and str(raw_vlm_image_format).strip()
-            and str(raw_vlm_image_format).strip().lower() not in VLM_IMAGE_FORMATS
-        ):
-            logger.warning(
-                f"[serpapi_imgsearch] 未知的 vlm_image_format 配置 {raw_vlm_image_format!r}，"
-                f"已回退为默认值 {self.vlm_image_format!r}。"
-            )
+        self.vlm_image_format = str(self.config.get("vlm_image_format") or "").strip()
+        if self.vlm_image_format not in VLM_IMAGE_FORMATS:
+            if self.vlm_image_format:
+                logger.warning(
+                    "[serpapi_imgsearch] vlm_image_format 取值无效"
+                    f"（{self.vlm_image_format!r}），已改用 {DEFAULT_VLM_IMAGE_FORMAT}。"
+                )
+            self.vlm_image_format = DEFAULT_VLM_IMAGE_FORMAT
         # 拼图为 4 列网格，batch_size 过大会生成超大图片，钳制上限
         self.batch_size = min(self._safe_int(self.config.get("batch_size"), 16), 64)
         self.default_scrape_count = self._safe_int(

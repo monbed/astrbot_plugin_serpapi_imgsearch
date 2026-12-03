@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from astrbot.api import logger
 from astrbot.api.provider import Provider
@@ -21,103 +21,101 @@ from astrbot.api.provider import Provider
 # 单张拼图保留的图片比例（候选数 >10 时按比例取，至少 1 张）
 SELECTION_RATIO = 0.12
 
-# 传给 VLM Provider.text_chat(image_urls=...) 的图片引用格式
+IMAGE_FORMAT_BASE64 = "base64"
 IMAGE_FORMAT_DATA_URI = "data_uri"
 IMAGE_FORMAT_TEMP_FILE = "temp_file"
-IMAGE_FORMAT_BASE64 = "base64"
 VLM_IMAGE_FORMATS = (
+    IMAGE_FORMAT_BASE64,
     IMAGE_FORMAT_DATA_URI,
     IMAGE_FORMAT_TEMP_FILE,
-    IMAGE_FORMAT_BASE64,
 )
-DEFAULT_VLM_IMAGE_FORMAT = IMAGE_FORMAT_DATA_URI
+# 默认不能换成 Data URI：AstrBot 4.26.0 之前内置的 Claude / Gemini 提供商不识别它
+DEFAULT_VLM_IMAGE_FORMAT = IMAGE_FORMAT_BASE64
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+_SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg"}
 
 
-def normalize_image_format(value: object) -> str:
-    """规范化 VLM 图片格式配置，非法或缺失时回退为默认值。"""
-    if isinstance(value, str):
-        cleaned = value.strip().lower()
-        if cleaned in VLM_IMAGE_FORMATS:
-            return cleaned
-    return DEFAULT_VLM_IMAGE_FORMAT
-
-
-def _convert_to_png_or_jpeg_sync(data: bytes) -> tuple[bytes, str, str]:
-    """用 Pillow 把非 PNG/JPEG 图片（如 WebP/GIF）归一化为 PNG 或 JPEG 字节。"""
+def _transcode_to_png_or_jpeg(data: bytes) -> tuple[bytes, str]:
+    """把图片转成 PNG（带透明通道时）或 JPEG，返回 (字节, MIME)；无法解码时抛 ValueError。"""
     try:
-        with Image.open(io.BytesIO(data)) as opened:
-            has_alpha = opened.mode in ("RGBA", "LA") or (
-                opened.mode == "P" and "transparency" in opened.info
-            )
-            buf = io.BytesIO()
+        with Image.open(io.BytesIO(data)) as img:
+            has_alpha = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
+            buffer = io.BytesIO()
             if has_alpha:
-                with opened.convert("RGBA") as converted:
-                    converted.save(buf, format="PNG")
-                return buf.getvalue(), "image/png", ".png"
-            with opened.convert("RGB") as converted:
-                converted.save(buf, format="JPEG", quality=90, optimize=True)
-            return buf.getvalue(), "image/jpeg", ".jpg"
-    except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as e:
-        logger.debug(f"[serpapi_imgsearch] 图片转码为 PNG/JPEG 失败，按原字节回退: {e}")
-        return data, "image/jpeg", ".jpg"
+                img.convert("RGBA").save(buffer, format="PNG")
+                return buffer.getvalue(), "image/png"
+            img.convert("RGB").save(buffer, format="JPEG", quality=90)
+            return buffer.getvalue(), "image/jpeg"
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as e:
+        raise ValueError(f"无法解码图片：{e}") from e
 
 
-async def _ensure_png_or_jpeg(data: bytes) -> tuple[bytes, str, str]:
-    """确保图片字节为 PNG 或 JPEG，返回 (bytes, mime_type, suffix)。
-
-    已是 PNG/JPEG 时按魔数 O(1) 直接放行，不触发 Pillow 解码；
-    WebP/GIF 等其他格式放线程池转码为 PNG（有透明通道）或 JPEG，
-    兼容仅放行 image/png 与 image/jpeg 的 VLM 后端。
-    """
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return data, "image/png", ".png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return data, "image/jpeg", ".jpg"
-    return await asyncio.to_thread(_convert_to_png_or_jpeg_sync, data)
+async def _as_png_or_jpeg(data: bytes) -> tuple[bytes, str]:
+    """返回 (PNG 或 JPEG 字节, MIME)：已是这两种格式时原样返回，否则转码。"""
+    if data.startswith(_PNG_MAGIC):
+        return data, "image/png"
+    if data.startswith(_JPEG_MAGIC):
+        return data, "image/jpeg"
+    return await asyncio.to_thread(_transcode_to_png_or_jpeg, data)
 
 
-def _write_temp_image(data: bytes, suffix: str) -> str:
-    """把图片字节写入系统临时文件并关闭句柄（Windows 下未关闭时其他方无法读取）。"""
-    fd, path = tempfile.mkstemp(prefix="serpapi_vlm_", suffix=suffix)
+def _write_temp_file(data: bytes, suffix: str) -> str:
+    """把图片写进系统临时目录，返回绝对路径。"""
+    fd, path = tempfile.mkstemp(prefix="serpapi_imgsearch_", suffix=suffix)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-    except Exception:
-        _remove_temp_file(path)
+    except OSError:
+        _remove_file(path)
         raise
     return path
 
 
-def _remove_temp_file(path: str) -> None:
-    """尽力删除临时图片文件，忽略不存在或删除失败。"""
+def _remove_file(path: str) -> None:
+    """删除临时文件；删不掉只记日志。"""
     try:
         os.unlink(path)
-    except OSError:
-        pass
+    except OSError as e:
+        logger.debug(f"[serpapi_imgsearch] 删除临时图片失败: {path}: {e}")
 
 
 @asynccontextmanager
-async def _prepare_vlm_image(
-    image_bytes: bytes, image_format: str = DEFAULT_VLM_IMAGE_FORMAT
-) -> AsyncIterator[str]:
-    """按配置格式构造传给 VLM Provider 的图片引用，并在退出时清理临时文件。"""
-    fmt = normalize_image_format(image_format)
-    if fmt == IMAGE_FORMAT_BASE64:
-        b64 = base64.b64encode(image_bytes).decode("utf-8")
-        yield f"base64://{b64}"
+async def _image_ref(
+    image_bytes: bytes, image_format: str
+) -> AsyncIterator[str | None]:
+    """按配置的写法给出 image_urls 用的字符串；图片无法处理时给出 None。
+
+    base64 写法不改动图片字节，另外两种只发 PNG / JPEG；临时文件在退出时删除。
+    """
+    if image_format not in (IMAGE_FORMAT_DATA_URI, IMAGE_FORMAT_TEMP_FILE):
+        yield "base64://" + base64.b64encode(image_bytes).decode("ascii")
         return
 
-    normalized_bytes, mime_type, suffix = await _ensure_png_or_jpeg(image_bytes)
-    if fmt == IMAGE_FORMAT_TEMP_FILE:
-        tmp_path = await asyncio.to_thread(_write_temp_image, normalized_bytes, suffix)
-        try:
-            yield tmp_path
-        finally:
-            _remove_temp_file(tmp_path)
+    try:
+        data, mime = await _as_png_or_jpeg(image_bytes)
+    except ValueError as e:
+        logger.warning(f"[serpapi_imgsearch] 图片转 PNG/JPEG 失败，不调用视觉模型: {e}")
+        yield None
         return
 
-    b64 = base64.b64encode(normalized_bytes).decode("utf-8")
-    yield f"data:{mime_type};base64,{b64}"
+    if image_format == IMAGE_FORMAT_DATA_URI:
+        yield f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+        return
+
+    try:
+        path = await asyncio.to_thread(_write_temp_file, data, _SUFFIXES[mime])
+    except OSError as e:
+        logger.warning(f"[serpapi_imgsearch] 写临时图片失败，不调用视觉模型: {e}")
+        yield None
+        return
+    try:
+        # 不加 file:// 前缀：4.26.0 之前内置的 Claude / Gemini 提供商去掉 file:/// 时
+        # 会把 Linux 路径开头的 / 一起去掉
+        yield path
+    finally:
+        _remove_file(path)
 
 
 def _normalize_indices(
@@ -168,7 +166,9 @@ async def select_from_collage(
     )
 
     retries = 3
-    async with _prepare_vlm_image(image_bytes, image_format) as image_url:
+    async with _image_ref(image_bytes, image_format) as image_url:
+        if image_url is None:
+            return []
         for attempt in range(retries):
             try:
                 response = await vlm_provider.text_chat(
@@ -271,7 +271,9 @@ async def verify_matches(
     )
 
     retries = 3
-    async with _prepare_vlm_image(comparison_bytes, image_format) as image_url:
+    async with _image_ref(comparison_bytes, image_format) as image_url:
+        if image_url is None:
+            return {}
         for attempt in range(retries):
             try:
                 response = await vlm_provider.text_chat(
@@ -283,7 +285,8 @@ async def verify_matches(
                 if parsed is not None:
                     return parsed
                 logger.warning(
-                    f"[serpapi_imgsearch] VLM 比对响应无法解析（第 {attempt + 1}/{retries} 次）"
+                    "[serpapi_imgsearch] VLM 比对响应无法解析"
+                    f"（第 {attempt + 1}/{retries} 次）"
                 )
             except Exception as e:  # noqa: BLE001 - 重试
                 logger.warning(
@@ -320,7 +323,9 @@ async def describe_image(
         "不要使用 Markdown，不要输出与辨识无关的话。"
     )
     retries = 2
-    async with _prepare_vlm_image(image_bytes, image_format) as image_url:
+    async with _image_ref(image_bytes, image_format) as image_url:
+        if image_url is None:
+            return ""
         for attempt in range(retries):
             try:
                 response = await vlm_provider.text_chat(
@@ -332,7 +337,8 @@ async def describe_image(
                 logger.warning("[serpapi_imgsearch] VLM 视觉辨识返回空文本")
             except Exception as e:  # noqa: BLE001 - 重试
                 logger.warning(
-                    f"[serpapi_imgsearch] VLM 视觉辨识第 {attempt + 1}/{retries} 次失败: {e}"
+                    "[serpapi_imgsearch] VLM 视觉辨识"
+                    f"第 {attempt + 1}/{retries} 次失败: {e}"
                 )
             if attempt < retries - 1:
                 await asyncio.sleep(2)

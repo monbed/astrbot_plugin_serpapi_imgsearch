@@ -8,20 +8,15 @@
   },
   "vlm_image_format": {
     "type": "string",
-    "description": "传给视觉模型(VLM)的图片格式",
-    "hint": "控制调用 VLM 时传入的图片引用格式。默认 data_uri（标准 data:image/...;base64,...），兼容 AstrBot ≥ 4.26.0 内置模型与 AGY 等第三方后端，并自动将 WebP/GIF 等原图归一化为 PNG/JPEG；若使用旧版 AstrBot（< 4.26.0）的 Claude/Gemini 可改选 temp_file（本地临时文件）；若某后端仅识别 AstrBot 私有协议可选 base64（base64://）。",
-    "options": ["data_uri", "temp_file", "base64"],
+    "description": "图片传给视觉模型的写法",
+    "hint": "一般保持默认。只有当视觉模型的提供商不认 base64:// 写法（日志里视觉模型调用因图片 URL 协议不支持而失败，例如某些第三方提供商插件）时才换成另外两种，它们都会把 WebP、GIF 等图片先转成 PNG/JPEG。data_uri：标准 Data URI，需要 AstrBot ≥ 4.26.0，更早版本内置的 Claude / Gemini 提供商不识别它。temp_file：把图片写成临时文件、把本地路径（不带 file:// 前缀）传给视觉模型，调用结束后删除；提供商要能读到 AstrBot 所在机器上的文件。",
+    "options": ["base64", "data_uri", "temp_file"],
     "labels": [
-      "标准 Data URI（data:image/...;base64,...，推荐）",
-      "本地临时文件（全版本兼容）",
-      "base64:// 协议（旧版兼容）"
+      "base64://（默认）",
+      "Data URI（data:image/...;base64,...）",
+      "本地临时文件（传文件路径）"
     ],
-    "subtitles": [
-      "纯内存编码，自动归一化为 PNG/JPEG，兼容 AstrBot ≥ 4.26.0 与 AGY 等第三方后端",
-      "写为 .png/.jpg 临时文件传本地路径，调用后自动清理，兼容 AstrBot < 4.26.0 旧版",
-      "沿用 AstrBot 私有 base64:// 前缀，仅在自定义后端明确要求时使用"
-    ],
-    "default": "data_uri"
+    "default": "base64"
   },
   "batch_size": {
     "type": "int",
